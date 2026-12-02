@@ -363,7 +363,9 @@
             pendingCharge = { checkoutRequestID: b.checkoutRequestID, timer: null };
             pendingCharge.timer = setTimeout(function () { pollChargeStatus(b.checkoutRequestID, 30); }, 4000);
           } else {
-            setChargeStatus('Check ' + phone + ' — enter your M-Pesa PIN to pay KES ' + fmtKES(amount) + '…', 'ok');
+            var manualRef = b.accountReference || b.checkoutRequestID;
+            setChargeStatus('Check ' + phone + ' — enter your M-Pesa PIN to pay KES ' + fmtKES(amount) + '…' +
+              (b.paybill ? ' Manual paybill: ' + b.paybill + ' · Account ' + manualRef : ''), 'ok');
             pendingCharge = { checkoutRequestID: b.checkoutRequestID, timer: null };
             pendingCharge.timer = setTimeout(function () { pollChargeStatus(b.checkoutRequestID, 5); }, 5000);
           }

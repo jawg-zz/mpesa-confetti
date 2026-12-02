@@ -318,6 +318,10 @@ app.post('/api/pay', async (req, res) => {
       return res.json({
         checkoutRequestID: invoice.lago_id,
         method,
+        // Shown to manual paybill payers: Daraja echoes this back as
+        // BillRefNumber, and the gateway matches it to the invoice.
+        paybill: process.env.MPESA_SHORTCODE || null,
+        accountReference: invoice.number || invoice.lago_id,
         customerMessage: method === 'card'
           ? 'Card checkout ready via Lago gateway'
           : 'STK push sent via Lago gateway',
