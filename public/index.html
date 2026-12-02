@@ -367,7 +367,10 @@
             setChargeStatus('Check ' + phone + ' — enter your M-Pesa PIN to pay KES ' + fmtKES(amount) + '…' +
               (b.paybill ? ' Manual paybill: ' + b.paybill + ' · Account ' + manualRef : ''), 'ok');
             pendingCharge = { checkoutRequestID: b.checkoutRequestID, timer: null };
-            pendingCharge.timer = setTimeout(function () { pollChargeStatus(b.checkoutRequestID, 5); }, 5000);
+            // Poll for ~10 minutes, not 25s: a payer who ignores the STK prompt
+            // and pays the paybill by hand needs time to finish, and the invoice
+            // is the only place this page learns about that payment.
+            pendingCharge.timer = setTimeout(function () { pollChargeStatus(b.checkoutRequestID, 120); }, 5000);
           }
         } else {
           setChargeStatus('Unexpected response — please try again.', 'error');
