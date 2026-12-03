@@ -300,12 +300,19 @@
     // stranger paid; unmatched events are just feed traffic for polling to own.
     var id = p.transactionId || p.checkoutRequestID;
     if (id !== pendingCharge.checkoutRequestID) return;
+    if (!p.success) {
+      // A failed STK prompt is not the end of the charge — the payer can still
+      // settle the invoice at the paybill. Keep the polling watch alive.
+      setChargeStatus('M-Pesa prompt failed or was cancelled. You can still pay paybill ' +
+        (pendingCharge.paybill || '615395') + ' · Account ' +
+        (pendingCharge.accountReference || id) + ' — still watching…', '');
+      return;
+    }
     clearTimeout(pendingCharge.timer);
     pendingCharge = null;
     if (p.success) {
       setChargeStatus('Payment confirmed — thank you! 🎉', 'ok');
     } else {
-      setChargeStatus('Payment failed: ' + (p.errorMessage || p.resultDesc || 'request cancelled or failed.'), 'error');
     }
     chargeBtn.disabled = false;
   }
@@ -332,10 +339,18 @@
             success: true
           });
         } else if (b.status === 'failed' || b.success === false) {
-          clearTimeout(pendingCharge.timer);
-          pendingCharge = null;
-          setChargeStatus('Payment failed: ' + (b.errorMessage || b.resultDesc || 'request cancelled or failed.'), 'error');
-          chargeBtn.disabled = false;
+          // A cancelled/ignored STK prompt does not end the charge: the payer
+          // can still settle the same invoice by paying the paybill by hand.
+          // Keep watching instead of dropping the only observer.
+          setChargeStatus('M-Pesa prompt failed or was cancelled. You can still pay paybill ' +
+            (pendingCharge.paybill || '615395') + ' · Account ' +
+            (pendingCharge.accountReference || id) + ' — still watching…', '');
+          if (left > 1) {
+            pendingCharge.timer = setTimeout(function () { pollChargeStatus(id, left - 1); }, 5000);
+          } else {
+            pendingCharge = null;
+            chargeBtn.disabled = false;
+          }
         } else {
           pendingCharge.timer = setTimeout(function () { pollChargeStatus(id, left - 1); }, 5000);
         }
@@ -381,7 +396,7 @@
             var manualRef = b.accountReference || b.checkoutRequestID;
             setChargeStatus('Check ' + phone + ' — enter your M-Pesa PIN to pay KES ' + fmtKES(amount) + '…' +
               (b.paybill ? ' Manual paybill: ' + b.paybill + ' · Account ' + manualRef : ''), 'ok');
-            pendingCharge = { checkoutRequestID: b.checkoutRequestID, timer: null, amount: amount, phone: phone, method: method };
+            pendingCharge = { checkoutRequestID: b.checkoutRequestID, timer: null, amount: amount, phone: phone, method: method, paybill: b.paybill, accountReference: b.accountReference };
             // Poll for ~10 minutes, not 25s: a payer who ignores the STK prompt
             // and pays the paybill by hand needs time to finish, and the invoice
             // is the only place this page learns about that payment.
