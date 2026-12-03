@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>M-Pesa Confetti 🎉 — Live Payments</title>
-<script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
+<script src="/vendor/confetti.browser.min.js"></script>
 <style>
   :root { --green:#16a34a; --red:#dc2626; --bg:#f8fafc; --card:#fff; --ink:#0f172a; --muted:#64748b; }
   * { box-sizing:border-box; }
@@ -222,7 +222,13 @@
     })();
   }
 
+  var seenPayments = {};
   function handlePayment(p) {
+    // SSE and the polling fallback can both report the same payment; the page
+    // must celebrate once, not twice (or not at all when SSE is buffered).
+    var key = p && (p.transactionId || (p.payer + '|' + p.time));
+    if (key && seenPayments[key]) return;
+    if (key) seenPayments[key] = 1;
     showBanner(p);
     empty.style.display = 'none';
     feed.insertBefore(feedItem(p), feed.firstChild);
@@ -312,10 +318,19 @@
         if (!pendingCharge || pendingCharge.checkoutRequestID !== id) return;
         var b = res.body || {};
         if (b.status === 'confirmed' || b.success === true) {
-          clearTimeout(pendingCharge.timer);
+          var done = pendingCharge;
+          clearTimeout(done.timer);
           pendingCharge = null;
           setChargeStatus('Payment confirmed — thank you! 🎉', 'ok');
           chargeBtn.disabled = false;
+          handlePayment({
+            payer: done.method === 'card' ? 'Card customer' : 'M-Pesa payer',
+            amount: done.amount,
+            phone: done.method === 'card' ? '' : maskPhone(done.phone),
+            time: new Date().toISOString(),
+            transactionId: id,
+            success: true
+          });
         } else if (b.status === 'failed' || b.success === false) {
           clearTimeout(pendingCharge.timer);
           pendingCharge = null;
@@ -360,13 +375,13 @@
           if (method === 'card' && b.paymentUrl) {
             setChargeStatus('Opening secure card checkout — enter your card to pay KES ' + fmtKES(amount) + '…', 'ok');
             window.open(b.paymentUrl, '_blank', 'noopener');
-            pendingCharge = { checkoutRequestID: b.checkoutRequestID, timer: null };
+            pendingCharge = { checkoutRequestID: b.checkoutRequestID, timer: null, amount: amount, phone: phone, method: method };
             pendingCharge.timer = setTimeout(function () { pollChargeStatus(b.checkoutRequestID, 30); }, 4000);
           } else {
             var manualRef = b.accountReference || b.checkoutRequestID;
             setChargeStatus('Check ' + phone + ' — enter your M-Pesa PIN to pay KES ' + fmtKES(amount) + '…' +
               (b.paybill ? ' Manual paybill: ' + b.paybill + ' · Account ' + manualRef : ''), 'ok');
-            pendingCharge = { checkoutRequestID: b.checkoutRequestID, timer: null };
+            pendingCharge = { checkoutRequestID: b.checkoutRequestID, timer: null, amount: amount, phone: phone, method: method };
             // Poll for ~10 minutes, not 25s: a payer who ignores the STK prompt
             // and pays the paybill by hand needs time to finish, and the invoice
             // is the only place this page learns about that payment.
