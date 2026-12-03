@@ -1,6 +1,7 @@
 const express = require('express');
 const path = require('path');
 const gateway = require('./gateway.js');
+const crypto = require('crypto');
 
 // Backend switch: gateway is used when a Lago API key is configured.
 // PAYMENT_BACKEND=daraja|gateway forces one explicitly (daraja = legacy/rollback).
@@ -44,6 +45,59 @@ app.use((req, res, next) => {
   });
   req.on('error', () => { if (!res.headersSent) res.status(400).json({ error: 'invalid-brotli-body' }); });
 });
+// Gateway webhook (Lago). Registered before the JSON body parser so the raw
+// bytes are exactly what the signature covers. Lago signs a JWT (RS256) over
+// the payload; payload.data is a JSON *string*.
+function verifyGatewaySignature(signature, algo) {
+  const pubB64 = process.env.GATEWAY_PUBLIC_KEY_B64 || '';
+  if (!pubB64 || !signature || algo !== 'jwt') return null;
+  const pem = Buffer.from(pubB64, 'base64').toString('utf8');
+  const parts = String(signature).split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const ok = crypto.createVerify('RSA-SHA256')
+      .update(parts[0] + '.' + parts[1])
+      .verify(pem, Buffer.from(parts[2], 'base64url'));
+    if (!ok) return null;
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    return JSON.parse(payload.data);
+  } catch (e) {
+    return null;
+  }
+}
+
+app.post('/api/gateway/webhook', express.raw({ type: '*/*', limit: '1mb' }), (req, res) => {
+  const event = verifyGatewaySignature(
+    req.get('X-Lago-Signature'),
+    req.get('X-Lago-Signature-Algorithm') || 'jwt'
+  );
+  if (!event) return res.status(401).json({ error: 'invalid-signature' });
+
+  const uniq = req.get('X-Lago-Unique-Key') || '';
+  if (uniq) {
+    if (processedWebhookKeys.has(uniq)) return res.json({ ok: true, duplicate: true });
+    processedWebhookKeys.add(uniq);
+    if (processedWebhookKeys.size > 5000) {
+      processedWebhookKeys.delete(processedWebhookKeys.values().next().value);
+    }
+  }
+
+  try {
+    const invoice = event.invoice || (event.payment && event.payment.payable) || null;
+    const status = invoice ? String(invoice.payment_status || '') : '';
+    if (invoice && invoice.lago_id && (status === 'succeeded' || status === 'paid')) {
+      const amount = invoice.total_amount_cents
+        ? Math.round(invoice.total_amount_cents / 100)
+        : undefined;
+      reportChargeSuccess(invoice.lago_id, pendingGatewayCharges.get(invoice.lago_id) || { method: 'mpesa', amount, phone: '' });
+    }
+    return res.json({ ok: true });
+  } catch (e) {
+    // Acknowledge only what we processed: Lago retries non-2xx.
+    return res.status(500).json({ error: 'processing-failed' });
+  }
+});
+
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -121,6 +175,7 @@ function addPayment(p) {
 // Server-side watcher: the browser is not a reliable observer (tab closed,
 // reloaded, or the STK prompt cancelled before the client start polling).
 // Poll Lago for every charge we start and broadcast the settlement over SSE.
+const processedWebhookKeys = new Set();
 const watchedCharges = new Map(); // invoiceId -> meta
 const reportedCharges = new Set();
 
