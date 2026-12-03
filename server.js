@@ -2,6 +2,7 @@ const express = require('express');
 const path = require('path');
 const gateway = require('./gateway.js');
 const crypto = require('crypto');
+const { Pool } = require('pg');
 
 // Backend switch: gateway is used when a Lago API key is configured.
 // PAYMENT_BACKEND=daraja|gateway forces one explicitly (daraja = legacy/rollback).
@@ -66,7 +67,7 @@ function verifyGatewaySignature(signature, algo) {
   }
 }
 
-app.post('/api/gateway/webhook', express.raw({ type: '*/*', limit: '1mb' }), (req, res) => {
+app.post('/api/gateway/webhook', express.raw({ type: '*/*', limit: '1mb' }), async (req, res) => {
   const event = verifyGatewaySignature(
     req.get('X-Lago-Signature'),
     req.get('X-Lago-Signature-Algorithm') || 'jwt'
@@ -83,18 +84,21 @@ app.post('/api/gateway/webhook', express.raw({ type: '*/*', limit: '1mb' }), (re
   }
 
   try {
-    const invoice = event.invoice || (event.payment && event.payment.payable) || null;
-    const status = invoice ? String(invoice.payment_status || '') : '';
-    if (invoice && invoice.lago_id && (status === 'succeeded' || status === 'paid')) {
-      const amount = invoice.total_amount_cents
-        ? Math.round(invoice.total_amount_cents / 100)
-        : undefined;
-      reportChargeSuccess(invoice.lago_id, pendingGatewayCharges.get(invoice.lago_id) || { method: 'mpesa', amount, phone: '' });
+    if (pool) {
+      // Durable inbox: persist first, acknowledge immediately, process in the
+      // worker below. A crash between ack and processing loses nothing.
+      await pool.query(
+        `INSERT INTO gateway_events (unique_key, webhook_type, payload)
+         VALUES ($1,$2,$3) ON CONFLICT (unique_key) DO NOTHING`,
+        [uniq || null, event.webhook_type || null, JSON.stringify(event)]
+      );
+    } else {
+      handleGatewayEvent(event);
     }
     return res.json({ ok: true });
   } catch (e) {
-    // Acknowledge only what we processed: Lago retries non-2xx.
-    return res.status(500).json({ error: 'processing-failed' });
+    // Non-2xx makes Lago retry; a transient DB error must not drop the event.
+    return res.status(500).json({ error: 'enqueue-failed' });
   }
 });
 
@@ -103,6 +107,45 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 const payments = [];
 const clients = new Set();
+
+// Durable store. Without DATABASE_URL the app falls back to memory (dev only).
+const pool = process.env.DATABASE_URL
+  ? new Pool({ connectionString: process.env.DATABASE_URL, max: 5 })
+  : null;
+
+async function ensureSchema() {
+  if (!pool) return;
+  await pool.query(`CREATE TABLE IF NOT EXISTS gateway_events (
+    id bigserial PRIMARY KEY,
+    unique_key text UNIQUE,
+    webhook_type text,
+    payload jsonb NOT NULL,
+    received_at timestamptz NOT NULL DEFAULT now(),
+    processed_at timestamptz,
+    locked_at timestamptz
+  )`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS payments (
+    transaction_id text PRIMARY KEY,
+    payer text,
+    amount numeric,
+    phone text,
+    success boolean NOT NULL,
+    paid_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`);
+  const { rows } = await pool.query('SELECT * FROM payments ORDER BY created_at DESC LIMIT 100');
+  for (const r of rows.reverse()) {
+    payments.push({
+      payer: r.payer,
+      amount: r.amount == null ? undefined : Number(r.amount),
+      phone: r.phone,
+      time: r.paid_at.toISOString(),
+      transactionId: r.transaction_id,
+      success: r.success,
+    });
+  }
+}
+ensureSchema().catch((e) => console.error('[db] schema init failed:', e.message));
 
 function payerLabel(local) {
   if (local && local.method === 'card') {
@@ -152,6 +195,13 @@ function parseTransactionDate(v) {
 }
 
 function addPayment(p) {
+  if (pool) {
+    pool.query(
+      `INSERT INTO payments (transaction_id, payer, amount, phone, success, paid_at)
+       VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (transaction_id) DO NOTHING`,
+      [p.transactionId || null, p.payer || null, p.amount == null ? null : p.amount, p.phone || null, !!p.success, p.time || new Date().toISOString()]
+    ).catch((e) => console.error('[db] payment insert failed:', e.message));
+  }
   payments.push(p);
   if (payments.length > 100) payments.splice(0, payments.length - 100);
   const data = JSON.stringify(p);
@@ -180,7 +230,11 @@ const watchedCharges = new Map(); // invoiceId -> meta
 const reportedCharges = new Set();
 
 function reportChargeSuccess(invoiceId, meta) {
-  if (reportedCharges.has(invoiceId)) return;
+  if (!invoiceId || reportedCharges.has(invoiceId)) return;
+  if (payments.some((p) => p.transactionId === invoiceId)) {
+    reportedCharges.add(invoiceId);
+    return;
+  }
   reportedCharges.add(invoiceId);
   watchedCharges.delete(invoiceId);
   const m = meta || { method: 'mpesa', amount: null, phone: '' };
@@ -213,6 +267,54 @@ function scheduleChargeWatch(invoiceId, meta) {
   }
   setTimeout(tick, 5000);
 }
+
+function handleGatewayEvent(event) {
+  const invoice = (event && event.invoice) || (event && event.payment && event.payment.payable) || null;
+  const status = invoice ? String(invoice.payment_status || '') : '';
+  if (!invoice || !invoice.lago_id) return;
+  if (status !== 'succeeded' && status !== 'paid') return;
+  const amount = invoice.total_amount_cents ? Math.round(invoice.total_amount_cents / 100) : undefined;
+  reportChargeSuccess(invoice.lago_id, pendingGatewayCharges.get(invoice.lago_id) || { method: 'mpesa', amount, phone: '' });
+}
+
+// Claims events with FOR UPDATE SKIP LOCKED so multiple replicas are safe, and
+// marks processed only after the handler ran.
+async function processGatewayEvents() {
+  if (!pool) return;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      `SELECT id, payload FROM gateway_events
+       WHERE processed_at IS NULL
+         AND (locked_at IS NULL OR locked_at < now() - interval '1 minute')
+       ORDER BY id
+       LIMIT 10
+       FOR UPDATE SKIP LOCKED`
+    );
+    if (rows.length) {
+      await client.query(
+        'UPDATE gateway_events SET locked_at = now() WHERE id = ANY($1::bigint[])',
+        [rows.map((r) => r.id)]
+      );
+    }
+    await client.query('COMMIT');
+    for (const row of rows) {
+      try {
+        handleGatewayEvent(row.payload);
+      } catch (e) {
+        console.error('[queue] handler failed:', e.message);
+      }
+      await pool.query('UPDATE gateway_events SET processed_at = now() WHERE id = $1', [row.id]);
+    }
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch (_) {}
+    console.error('[queue] poll failed:', e.message);
+  } finally {
+    client.release();
+  }
+}
+setInterval(() => { processGatewayEvents().catch(() => {}); }, 1000);
 
 app.get('/events', (req, res) => {
   res.writeHead(200, {

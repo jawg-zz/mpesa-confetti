@@ -1,1 +1,16 @@
-{"dependencies":{"express":"^4.19.2"},"main":"server.js","name":"mpesa-confetti","scripts":{"start":"node server.js","test":"node --test test/*.test.js"},"version":"1.0.0","engines":{"node":">=18"}}
+{
+  "dependencies": {
+    "express": "^4.19.2",
+    "pg": "^8.11.5"
+  },
+  "main": "server.js",
+  "name": "mpesa-confetti",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "version": "1.0.0",
+  "engines": {
+    "node": ">=18"
+  }
+}
