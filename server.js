@@ -316,6 +316,24 @@ async function processGatewayEvents() {
 }
 setInterval(() => { processGatewayEvents().catch(() => {}); }, 1000);
 
+// Operator-only: clear the demo payment feed. Requires the bearer token from
+// CONFETTI_ADMIN_TOKEN; refuses everything when the token is unset.
+app.post('/api/admin/purge', async (req, res) => {
+  const token = process.env.CONFETTI_ADMIN_TOKEN || '';
+  const auth = String(req.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+  if (!token || !auth || auth !== token) return res.status(401).json({ error: 'unauthorized' });
+  if (!pool) return res.status(503).json({ error: 'db-disabled' });
+  try {
+    const r = await pool.query('DELETE FROM payments');
+    reportedCharges.clear();
+    for (const row of await pool.query('SELECT transaction_id FROM payments')) { /* noop */ }
+    payments.length = 0;
+    return res.json({ deleted: r.rowCount });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/health', async (req, res) => {
   if (!pool) return res.json({ db: 'disabled' });
   try {
