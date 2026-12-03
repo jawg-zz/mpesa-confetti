@@ -154,7 +154,10 @@ function payerLabel(local) {
     const masked = at > 0 ? e[0] + '***' + e.slice(at) : 'Card';
     return 'Card ' + masked;
   }
-  return 'M-Pesa ' + maskPhone(local ? local.phone : '');
+  const name = (local && local.name) || '';
+  const masked = maskPhone(local ? local.phone : '');
+  if (name) return masked ? name + ' (' + masked + ')' : name;
+  return 'M-Pesa ' + masked;
 }
 
 function phoneToExternalId(phone) { return 'confetti-' + phone; }
