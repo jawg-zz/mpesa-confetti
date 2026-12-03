@@ -274,7 +274,14 @@ function handleGatewayEvent(event) {
   if (!invoice || !invoice.lago_id) return;
   if (status !== 'succeeded' && status !== 'paid') return;
   const amount = invoice.total_amount_cents ? Math.round(invoice.total_amount_cents / 100) : undefined;
-  reportChargeSuccess(invoice.lago_id, pendingGatewayCharges.get(invoice.lago_id) || { method: 'mpesa', amount, phone: '' });
+  const known = pendingGatewayCharges.get(invoice.lago_id);
+  const cust = (invoice && invoice.customer) || {};
+  reportChargeSuccess(invoice.lago_id, known || {
+    method: 'mpesa',
+    amount,
+    phone: cust.phone || '',
+    name: cust.name || '',
+  });
 }
 
 // Claims events with FOR UPDATE SKIP LOCKED so multiple replicas are safe, and
