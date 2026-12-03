@@ -111,7 +111,7 @@ const clients = new Set();
 // Durable store. Without DATABASE_URL the app falls back to memory (dev only).
 const pool = process.env.DATABASE_URL
   ? new Pool({ connectionString: process.env.DATABASE_URL, max: 5 })
-  : null;
+  : (process.env.PGHOST ? new Pool({ max: 5 }) : null);
 
 async function ensureSchema() {
   if (!pool) return;
@@ -315,6 +315,17 @@ async function processGatewayEvents() {
   }
 }
 setInterval(() => { processGatewayEvents().catch(() => {}); }, 1000);
+
+app.get('/api/health', async (req, res) => {
+  if (!pool) return res.json({ db: 'disabled' });
+  try {
+    const r = await pool.query('SELECT count(*)::int AS n FROM payments');
+    const e = await pool.query('SELECT count(*)::int AS n FROM gateway_events WHERE processed_at IS NULL');
+    res.json({ db: 'ok', payments: r.rows[0].n, pending_events: e.rows[0].n });
+  } catch (err) {
+    res.status(500).json({ db: 'error', message: err.message });
+  }
+});
 
 app.get('/events', (req, res) => {
   res.writeHead(200, {
