@@ -326,7 +326,6 @@ app.post('/api/admin/purge', async (req, res) => {
   try {
     const r = await pool.query('DELETE FROM payments');
     reportedCharges.clear();
-    for (const row of await pool.query('SELECT transaction_id FROM payments')) { /* noop */ }
     payments.length = 0;
     return res.json({ deleted: r.rowCount });
   } catch (err) {
