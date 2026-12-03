@@ -118,6 +118,47 @@ function addPayment(p) {
   return p;
 }
 
+// Server-side watcher: the browser is not a reliable observer (tab closed,
+// reloaded, or the STK prompt cancelled before the client start polling).
+// Poll Lago for every charge we start and broadcast the settlement over SSE.
+const watchedCharges = new Map(); // invoiceId -> meta
+const reportedCharges = new Set();
+
+function reportChargeSuccess(invoiceId, meta) {
+  if (reportedCharges.has(invoiceId)) return;
+  reportedCharges.add(invoiceId);
+  watchedCharges.delete(invoiceId);
+  const m = meta || { method: 'mpesa', amount: null, phone: '' };
+  addPayment({
+    payer: payerLabel(m),
+    amount: m.amount,
+    phone: m.method === 'card' ? '' : maskPhone(m.phone),
+    time: new Date().toISOString(),
+    transactionId: invoiceId,
+    success: true,
+  });
+}
+
+function scheduleChargeWatch(invoiceId, meta) {
+  if (!invoiceId || watchedCharges.has(invoiceId) || reportedCharges.has(invoiceId)) return;
+  watchedCharges.set(invoiceId, meta || {});
+  const started = Date.now();
+  const TTL = 15 * 60 * 1000;
+  function tick() {
+    if (Date.now() - started > TTL) { watchedCharges.delete(invoiceId); return; }
+    gateway.getInvoice(invoiceId).then(function (inv) {
+      const status = String((inv && inv.payment_status) || 'pending');
+      if (status === 'succeeded' || status === 'paid') {
+        const amount = (inv && inv.total_amount_cents) ? Math.round(inv.total_amount_cents / 100) : (meta && meta.amount);
+        reportChargeSuccess(invoiceId, Object.assign({}, meta, { amount: amount }));
+        return;
+      }
+      setTimeout(tick, 5000);
+    }).catch(function () { setTimeout(tick, 5000); });
+  }
+  setTimeout(tick, 5000);
+}
+
 app.get('/events', (req, res) => {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
@@ -314,7 +355,9 @@ app.post('/api/pay', async (req, res) => {
       // App sends whole KES; Lago expects minor units (×100).
       const invoice = await gateway.createInvoice(customer.external_id, amount * 100);
       const details = await gateway.requestPayment(invoice.lago_id);
-      pendingGatewayCharges.set(invoice.lago_id, { method, phone, email, amount, createdAt: Date.now() });
+      const chargeMeta = { method, phone, email, amount, createdAt: Date.now() };
+      pendingGatewayCharges.set(invoice.lago_id, chargeMeta);
+      scheduleChargeWatch(invoice.lago_id, chargeMeta);
       return res.json({
         checkoutRequestID: invoice.lago_id,
         method,
@@ -406,17 +449,8 @@ app.get('/api/pay/:checkoutRequestID', async (req, res) => {
       const invoice = await gateway.getInvoice(chargeKey);
       const status = String(invoice.payment_status || 'pending');
       if (status === 'succeeded' || status === 'paid') {
-        if (local) {
-          addPayment({
-            payer: payerLabel(local),
-            amount: local.amount,
-            phone: local.method === 'card' ? '' : maskPhone(local.phone),
-            time: new Date().toISOString(),
-            transactionId: chargeKey,
-            success: true,
-          });
-          pendingGatewayCharges.delete(chargeKey);
-        }
+        reportChargeSuccess(chargeKey, local);
+        pendingGatewayCharges.delete(chargeKey);
         return res.json({ status: 'confirmed', resultDesc: 'paid', transactionId: chargeKey });
       }
       if (status === 'failed') {
