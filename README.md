@@ -6,7 +6,7 @@ Merchant dashboard that visualizes M-Pesa payments: confetti explosion per payme
 
 The dashboard can charge through the Lago + M-Pesa gateway instead of talking to
 Safaricom Daraja directly. Set `LAGO_API_KEY` (server-side only) and optionally
-`LAGO_URL` (default `https://lago-pay.spidmax.win`). When `LAGO_API_KEY` is set,
+`LAGO_URL` (default `https://api-pay.spidmax.win`). When `LAGO_API_KEY` is set,
 `/api/pay` creates a Lago customer, one-off add-on and invoice, then calls
 `/payment_url` — Lago sends the STK push. `/api/pay/:id` polls Lago invoice
 settlement and drives the confetti feed. No PSP secret or callback registration
