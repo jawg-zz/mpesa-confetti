@@ -3,7 +3,11 @@
 // Thin REST client for the Lago + M-Pesa payment gateway.
 // All Lago secrets stay server-side; the browser never sees the API key.
 
-const LAGO_URL = (process.env.LAGO_URL || 'https://lago-pay.spidmax.win').replace(/\/+$/, '');
+// LAGO_URL may be configured with or without the /api suffix
+// (LAGO_API_URL=https://api-pay.spidmax.win/api in compose); paths below
+// already include /api/v1, so strip a trailing /api to avoid /api/api 404s
+// (this silently broke getInvoice-based watching/reconciliation).
+const LAGO_URL = (process.env.LAGO_URL || 'https://api-pay.spidmax.win').replace(/\/+$/, '').replace(/\/api$/, '');
 const API_KEY = process.env.LAGO_API_KEY || '';
 const ADD_ON_CODE = process.env.LAGO_ADD_ON_CODE || 'confetti-payment';
 
