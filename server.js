@@ -93,7 +93,7 @@ app.post('/api/gateway/webhook', express.raw({ type: '*/*', limit: '1mb' }), asy
         [uniq || null, event.webhook_type || null, JSON.stringify(event)]
       );
     } else {
-      handleGatewayEvent(event);
+      await handleGatewayEvent(event);
     }
     return res.json({ ok: true });
   } catch (e) {
@@ -271,21 +271,77 @@ function scheduleChargeWatch(invoiceId, meta) {
   setTimeout(tick, 5000);
 }
 
-function handleGatewayEvent(event) {
+async function fetchLiveInvoice(invoiceId) {
+  if (!gateway.configured()) return null;
+  try { return await gateway.getInvoice(invoiceId); } catch (e) { return null; }
+}
+
+async function handleGatewayEvent(event) {
   const invoice = (event && event.invoice) || (event && event.payment && event.payment.payable) || null;
-  const status = invoice ? String(invoice.payment_status || '') : '';
   if (!invoice || !invoice.lago_id) return;
-  if (status !== 'succeeded' && status !== 'paid') return;
-  const amount = invoice.total_amount_cents ? Math.round(invoice.total_amount_cents / 100) : undefined;
-  const known = pendingGatewayCharges.get(invoice.lago_id);
   const cust = (invoice && invoice.customer) || {};
-  reportChargeSuccess(invoice.lago_id, known || {
+  const known = pendingGatewayCharges.get(invoice.lago_id);
+  const meta = known || {
     method: 'mpesa',
-    amount,
+    amount: invoice.total_amount_cents ? Math.round(invoice.total_amount_cents / 100) : undefined,
     phone: cust.phone || '',
     name: cust.name || '',
-  });
+  };
+  let status = String(invoice.payment_status || '');
+  if (status !== 'succeeded' && status !== 'paid') {
+    // The payload can be stale: payment.succeeded may be serialized while
+    // the payable invoice still reads pending (observed live: 17 of 38
+    // backfilled events dropped). Verify against Lago before giving up,
+    // and keep watching briefly in case the settlement lands moments later.
+    const live = await fetchLiveInvoice(invoice.lago_id);
+    if (live && (live.payment_status === 'succeeded' || live.payment_status === 'paid')) {
+      status = live.payment_status;
+      if (live.total_amount_cents && !known) meta.amount = Math.round(live.total_amount_cents / 100);
+    } else {
+      scheduleChargeWatch(invoice.lago_id, meta);
+      return;
+    }
+  }
+  reportChargeSuccess(invoice.lago_id, meta);
 }
+
+// Safety net for events lost anywhere upstream (stale payloads that timed
+// out the recheck window, deliveries dropped before the durable inbox,
+// bursts): periodically compare Lago's succeeded invoices against the
+// feed and add whatever is missing. Lago is the source of truth.
+async function reconcileInvoices() {
+  if (!gateway.configured()) return 0;
+  let invoices;
+  try {
+    invoices = await gateway.listInvoices();
+  } catch (e) {
+    console.error('[reconcile] list failed:', e.message);
+    return 0;
+  }
+  let added = 0;
+  for (const inv of invoices || []) {
+    const id = inv.lago_id || inv.id;
+    const status = String(inv.payment_status || '');
+    if (!id || (status !== 'succeeded' && status !== 'paid')) continue;
+    if (reportedCharges.has(id) || payments.some((p) => p.transactionId === id)) {
+      reportedCharges.add(id);
+      continue;
+    }
+    const cust = inv.customer || {};
+    reportChargeSuccess(id, pendingGatewayCharges.get(id) || {
+      method: 'mpesa',
+      amount: inv.total_amount_cents ? Math.round(inv.total_amount_cents / 100) : undefined,
+      phone: cust.phone || '',
+      name: cust.name || '',
+    });
+    added++;
+  }
+  if (added) console.log('[reconcile] recovered', added, 'missing payment(s) into feed');
+  return added;
+}
+const RECONCILE_MS = Math.max(30000, Number(process.env.CONFETTI_RECONCILE_MS || 300000));
+setInterval(() => { reconcileInvoices().catch(() => {}); }, RECONCILE_MS);
+setTimeout(() => { reconcileInvoices().catch(() => {}); }, 30000);
 
 // Claims events with FOR UPDATE SKIP LOCKED so multiple replicas are safe, and
 // marks processed only after the handler ran.
@@ -311,7 +367,7 @@ async function processGatewayEvents() {
     await client.query('COMMIT');
     for (const row of rows) {
       try {
-        handleGatewayEvent(row.payload);
+        await handleGatewayEvent(row.payload);
       } catch (e) {
         console.error('[queue] handler failed:', e.message);
       }
@@ -338,6 +394,20 @@ app.post('/api/admin/purge', async (req, res) => {
     reportedCharges.clear();
     payments.length = 0;
     return res.json({ deleted: r.rowCount });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Operator-only: run the same reconciliation sweep on demand. Same
+// CONFETTI_ADMIN_TOKEN guard as /api/admin/purge.
+app.post('/api/admin/reconcile', async (req, res) => {
+  const token = process.env.CONFETTI_ADMIN_TOKEN || '';
+  const auth = String(req.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+  if (!token || !auth || auth !== token) return res.status(401).json({ error: 'unauthorized' });
+  try {
+    const added = await reconcileInvoices();
+    return res.json({ added });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }

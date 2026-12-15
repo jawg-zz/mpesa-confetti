@@ -161,6 +161,12 @@ async function getInvoice(invoiceId) {
   return r.invoice;
 }
 
+// Newest-first list used by the feed reconciliation sweep.
+async function listInvoices() {
+  const r = await api('/api/v1/invoices?per_page=100');
+  return r.invoices || [];
+}
+
 module.exports = {
   configured,
   ensureCustomer,
@@ -169,5 +175,6 @@ module.exports = {
   createInvoice,
   requestPayment,
   getInvoice,
+  listInvoices,
   ADD_ON_CODE,
 };
