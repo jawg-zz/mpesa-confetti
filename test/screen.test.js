@@ -72,7 +72,12 @@ describe('counter screen page (public/screen.html)', () => {
     assert.match(html, /width:44px; height:44px/);
     assert.match(html, /class="screen-wave" aria-hidden="true"/);
     assert.match(html, /@keyframes resonance-ring/);
-    assert.match(html, /\.mode-paid \.screen-wave \{ opacity:0; \}/);
+    assert.match(html, /\.mode-paid \.screen-wave, \.mode-paid #celebrationFx \{ opacity:0; \}/);
+    assert.match(html, /id="celebrationFx" aria-hidden="true"/);
+    assert.match(html, /function runCelebrationFX\(\)/);
+    assert.match(html, /function drawCoin\(c\)/);
+    assert.match(html, /function drawBalloon\(b, t\)/);
+    assert.match(html, /burst\(w \* \.79/);
   });
 
   it('is served at /screen', async () => {
