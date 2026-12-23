@@ -3,93 +3,170 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>M-Pesa Confetti 🎉 — Live Payments</title>
-<script src="/vendor/confetti.browser.min.js"></script>
+<title>Confetti — Counter</title>
 <style>
-  :root { --green:#16a34a; --red:#dc2626; --bg:#f8fafc; --card:#fff; --ink:#0f172a; --muted:#64748b; }
-  * { box-sizing:border-box; }
-  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
-  header { display:flex; align-items:center; gap:12px; padding:14px 20px; background:#0f172a; color:#fff; flex-wrap:wrap; }
-  header h1 { font-size:1.25rem; margin:0; flex:1; min-width:200px; }
-  #soundToggle { cursor:pointer; border:1px solid #334155; background:#1e293b; color:#fff; border-radius:8px; padding:8px 12px; font-size:1rem; }
-  #soundToggle:hover { background:#334155; }
-  .counterLink { text-decoration:none; border:1px solid #334155; background:#1e293b; color:#fff; border-radius:8px; padding:8px 12px; font-size:.9rem; font-weight:600; }
-  .counterLink:hover { background:#334155; }
-  #conn { display:flex; align-items:center; gap:6px; font-size:.85rem; color:#cbd5e1; }
-  #connDot { width:10px; height:10px; border-radius:50%; background:#f59e0b; display:inline-block; }
-  #connDot.live { background:#22c55e; }
-  #connDot.down { background:#ef4444; }
-  main { max-width:900px; margin:0 auto; padding:20px; }
-  #stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin-bottom:16px; }
-  .card { background:var(--card); border-radius:12px; padding:14px 16px; box-shadow:0 1px 4px rgba(0,0,0,.08); }
-  .card .label { font-size:.75rem; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
-  .card .value { font-size:1.5rem; font-weight:700; margin-top:4px; }
-  .card small { color:var(--muted); display:block; font-size:.8rem; margin-top:2px; word-break:break-word; }
-  #banner { display:none; border-radius:12px; padding:16px 18px; margin-bottom:16px; color:#fff; font-size:1rem; }
-  #banner.show { display:block; }
-  #banner.success { background:var(--green); }
-  #banner.failed { background:var(--red); }
-  #banner.failed.show { animation:shake .5s; }
-  @keyframes shake {
-    0%,100% { transform:translateX(0); }
-    20% { transform:translateX(-10px); }
-    40% { transform:translateX(10px); }
-    60% { transform:translateX(-6px); }
-    80% { transform:translateX(6px); }
+  :root { --paper:#f8f7f2; --ink:#102f2d; --petrol:#063f39; --mint:#9ff3c8; --muted:#526763; --line:#ced6cf; --red:#952f23; }
+  * { box-sizing:border-box }
+  [hidden] { display:none !important }
+  body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.45 system-ui,sans-serif; font-variant-numeric:tabular-nums }
+  button,input,a { font:inherit; color:inherit }
+  button,a,.methods label { cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:10px; min-height:46px; font-weight:600; border-radius:8px; text-decoration:none; transition:transform .15s }
+  button { background:none; border:0; padding:0 12px }
+  button:enabled:active,a:active { transform:translateY(2px) }
+  button:disabled,fieldset:disabled label { cursor:default }
+  :focus-visible,.methods label:has(:focus-visible) { outline:3px solid #297eb1; outline-offset:4px }
+  svg { width:21px; height:21px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex:none }
+  header,main { width:min(1160px,91%); margin:auto }
+  header,.row,.brand,#conn { display:flex; align-items:center; gap:12px }
+  header { min-height:90px; border-bottom:1px solid var(--line); font-size:14px }
+  .brand { margin-right:auto; font-size:26px; font-weight:750; letter-spacing:-1.3px }
+  .brand svg { width:40px; height:40px; background:var(--petrol); color:var(--mint); border-radius:10px; stroke-width:3.6 }
+  .brand span { border-left:1px solid var(--line); padding-left:15px; margin-left:4px; font-size:15px; font-weight:500; letter-spacing:0; color:var(--muted) }
+  .counterLink { border:1px solid #a4b5ad; padding:0 16px }
+  .counterLink:hover,#soundToggle:hover { background:#e7ede6 }
+  #soundToggle[aria-pressed=true] .off,#soundToggle[aria-pressed=false] .on { display:none }
+  main { display:grid; grid-template-columns:1fr 1.06fr; gap:clamp(40px,7vw,100px); padding:clamp(32px,5vw,72px) 0 }
+  section,fieldset,.amount input,.details,li>div { min-width:0 }
+  h1,h2 { margin:0; font:normal clamp(34px,3vw,44px)/1.12 Georgia,serif; letter-spacing:-.045em }
+  .row { justify-content:space-between }
+  .caption,small,#conn,#empty,.sub { color:var(--muted); font-size:14px }
+  form,#stats { margin-top:28px }
+  fieldset { margin:0; padding:0; border:0 }
+  label,legend { display:block; font-size:15px; font-weight:600; padding:0 }
+  .amount { padding:24px 28px 26px; background:var(--petrol); color:var(--mint); border-radius:14px; cursor:text }
+  .amount span { display:flex; align-items:baseline; gap:16px; font-size:22px; margin-top:12px; border-bottom:1px solid #71a79a }
+  .amount:focus-within { outline:3px solid #297eb1; outline-offset:3px }
+  .amount:focus-within span { border-color:var(--mint) }
+  .amount input { width:100%; border:none; outline:none; background:none; color:white; caret-color:var(--mint); font-size:clamp(46px,5vw,68px); line-height:1.25; font-weight:500; letter-spacing:-.045em; padding:0 0 6px }
+  .amount input::placeholder { color:#afcac1 }
+  .methods,.details { margin-top:24px }
+  .methods div { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:9px }
+  .methods label,.details input { border:1px solid #a4b5ad; border-radius:8px; background:#fffefa; min-height:54px; font-size:16px }
+  .methods label:has(:checked) { background:#dcf9e9; border-color:var(--petrol); box-shadow:inset 0 0 0 1px var(--petrol) }
+  .methods input { margin:0; width:17px; height:17px; accent-color:var(--petrol) }
+  .details input { display:block; width:100%; margin:9px 0 5px; padding:0 16px; font-weight:450 }
+  .details input::placeholder { color:#687b76 }
+  input:disabled { opacity:1 }
+  #chargeBtn { background:var(--petrol); color:white; width:100%; margin-top:24px; min-height:58px; gap:18px; font-size:17px }
+  #chargeBtn svg { color:var(--mint) }
+  #chargeBtn:enabled:hover { background:#09594e }
+  #chargeBtn:disabled { background:#465e59 }
+  #chargeBtn:disabled svg { display:none }
+  #chargeStatus:not(:empty),#banner:not(:empty) { margin-top:14px; padding:14px 16px; border-left:3px solid #bc800f; background:#fff0cf; color:#714609; overflow-wrap:anywhere; animation:enter .2s ease-out }
+  #chargeStatus.ok:not(:empty),#banner.ok:not(:empty) { color:var(--petrol); background:#dcf9e9; border-color:#248860 }
+  #chargeStatus.error:not(:empty),#banner.error:not(:empty) { color:var(--red); background:#ffe8df; border-color:var(--red) }
+  #cardLink { text-decoration:underline }
+  #stats { border-block:1px solid var(--line); padding:20px 0 22px }
+  .total { display:flex; align-items:baseline; gap:10px; font-size:20px; font-weight:600 }
+  #statSum { font-size:clamp(34px,3.6vw,50px); letter-spacing:-.05em; line-height:1.3; overflow-wrap:anywhere }
+  dl { margin:20px 0 0; display:grid; grid-template-columns:1fr .9fr 1.6fr }
+  dl div+div { border-left:1px solid var(--line); padding-left:16px }
+  dt { font-size:14px; color:var(--muted) }
+  dd { margin:4px 0 0; font-size:19px; font-weight:600; overflow-wrap:anywhere }
+  #statBiggestBy { display:block; font-size:12px; font-weight:400 }
+  .ledger { margin-top:40px }
+  .ledger h2 { font-size:29px }
+  #conn { gap:8px; font-size:13px }
+  #connDot { width:8px; height:8px; border-radius:50%; background:#bc800f }
+  #connDot.live { background:#14875b; box-shadow:0 0 0 4px #d8f1e3 }
+  #feed { list-style:none; padding:0; margin:18px 0 0; border-top:1px solid var(--line) }
+  li { display:flex; gap:14px; justify-content:space-between; border-bottom:1px solid var(--line); padding:16px 0; overflow-wrap:anywhere; animation:enter .2s ease-out }
+  li>div:last-child { text-align:right; flex:none }
+  .sub { font-size:13px; margin-top:3px }
+  .state { color:#126745; font-size:13px; font-weight:600 }
+  .failed .state { color:var(--red) }
+  #empty { margin:0; padding:32px 0; text-align:center; border-bottom:1px solid var(--line) }
+  @keyframes enter { from { opacity:0; transform:translateY(4px) } }
+  @media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important } }
+  @media (min-width:741px) and (max-height:840px) {
+    header { min-height:74px }
+    main { padding:28px 0 }
+    form,#stats,.methods,.details,#chargeBtn { margin-top:18px }
+    .amount { padding:18px 24px }
+    .amount span { margin-top:4px }
   }
-  #banner .meta { font-size:.85rem; opacity:.9; margin-top:6px; }
-  h2 { font-size:1.1rem; margin:18px 0 10px; }
-  #feed { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
-  #feed li { background:var(--card); border-radius:10px; padding:10px 14px; box-shadow:0 1px 3px rgba(0,0,0,.06); display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; border-left:5px solid var(--green); }
-  #feed li.failed { border-left-color:var(--red); background:#fef2f2; }
-  #feed .amt { font-weight:700; }
-  #feed .sub { font-size:.8rem; color:var(--muted); }
-  #empty { color:var(--muted); }
-  #charge { margin-bottom:4px; }
-  #charge .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
-  #charge input { flex:1; min-width:140px; padding:10px 12px; border:1px solid #cbd5e1; border-radius:8px; font-size:1rem; }
-  #chargeBtn { cursor:pointer; border:none; background:var(--green); color:#fff; border-radius:8px; padding:10px 18px; font-size:1rem; font-weight:700; }
-  #chargeBtn:hover:not(:disabled) { filter:brightness(1.05); }
-  #chargeBtn:disabled { opacity:.6; cursor:wait; }
-  #charge .methods { display:flex; gap:16px; margin-top:10px; font-size:.95rem; }
-  #charge .methods label { display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
-  #chargeStatus { margin-top:10px; font-size:.9rem; color:var(--muted); }
-  #chargeStatus.error { color:var(--red); }
-  #chargeStatus.ok { color:var(--green); }
+  @media (max-width:900px) {
+    main { gap:30px }
+    .amount { padding:20px }
+    .methods label { gap:7px }
+    dl div+div { padding-left:10px }
+    .ledger h2 { font-size:25px }
+  }
+  @media (max-width:740px) {
+    main,header { width:min(92%,510px) }
+    main { grid-template-columns:100%; gap:44px; padding:26px 0 44px }
+    header { min-height:72px; gap:4px }
+    .brand { font-size:21px; gap:7px }
+    .brand svg { width:32px; height:32px }
+    .brand span,#soundLabel,.counterLink .open { display:none }
+    .counterLink { font-size:13px; gap:6px; padding:0 9px }
+    #soundToggle { width:44px; padding:0 }
+    form,#stats,.methods,.details,#chargeBtn { margin-top:18px }
+    .amount input { font-size:clamp(40px,12vw,60px) }
+    .amount span { margin-top:4px }
+    .ledger { margin-top:30px }
+  }
+  @media (max-width:380px) { .counterLink svg { display:none } .methods label { font-size:14px } .ledger h2 { font-size:22px } }
 </style>
 </head>
 <body>
 <header>
-  <h1>🎉 M-Pesa Confetti — Live Payments</h1>
-  <a class="counterLink" href="/screen" target="_blank" rel="noopener" title="Open the dedicated counter confirmation screen">Counter screen</a>
-  <button id="soundToggle" aria-pressed="true" title="Toggle sound">🔊 Sound on</button>
-  <span id="conn"><span id="connDot"></span><span id="connText">Connecting…</span></span>
+  <div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M7 27 17 17 23 23 33 11"/></svg>Confetti<span>Counter</span></div>
+  <button id="soundToggle" aria-pressed="true" aria-label="Payment sound">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="on" d="M16 8q4 4 0 8m3-11q6 7 0 14"/><path class="off" d="m16 9 6 6m0-6-6 6"/></svg><span id="soundLabel"></span>
+  </button>
+  <a class="counterLink" href="/screen" target="_blank" rel="noopener" aria-label="Open customer display in a new tab">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></svg>Customer display
+    <svg class="open" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg>
+  </a>
 </header>
 <main>
-  <section id="stats" aria-label="Today's stats">
-    <div class="card"><div class="label">Today's count</div><div class="value" id="statCount">0</div></div>
-    <div class="card"><div class="label">Total (KES)</div><div class="value" id="statSum">0</div></div>
-    <div class="card"><div class="label">Biggest payment</div><div class="value" id="statBiggest">—</div><small id="statBiggestBy"></small></div>
-    <div class="card"><div class="label">Failed</div><div class="value" id="statFailed">0</div></div>
+  <section aria-labelledby="checkoutTitle">
+    <h1 id="checkoutTitle">Take a payment</h1>
+    <form id="charge" novalidate>
+      <fieldset id="fields">
+        <label class="amount">Amount<span>KES<input id="chargeAmount" type="text" inputmode="numeric" autocomplete="off" placeholder="0" required></span></label>
+        <fieldset class="methods">
+          <legend>Payment method</legend>
+          <div>
+            <label><input type="radio" name="payMethod" value="mpesa" checked><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M11 18h2"/></svg>M-Pesa</label>
+            <label><input type="radio" name="payMethod" value="card"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20m-16 5h3"/></svg>Card</label>
+          </div>
+        </fieldset>
+        <div class="details" id="phoneDetails">
+          <label for="chargePhone">M-Pesa phone number</label>
+          <input id="chargePhone" type="tel" autocomplete="tel" placeholder="0712 345 678" required aria-describedby="phoneHelp">
+          <small id="phoneHelp">The customer approves the payment on their phone.</small>
+        </div>
+        <div class="details" id="emailDetails" hidden>
+          <label for="chargeEmail">Customer email</label>
+          <input id="chargeEmail" type="email" autocomplete="email" placeholder="customer@example.com" required aria-describedby="emailHelp">
+          <small id="emailHelp">Card checkout opens in a new tab.</small>
+        </div>
+      </fieldset>
+      <button id="chargeBtn" type="submit"><span id="actionLabel">Send M-Pesa prompt</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18m-7-7 7 7-7 7"/></svg></button>
+      <div id="chargeStatus" role="status" aria-live="polite" aria-atomic="true"></div>
+      <a id="cardLink" target="_blank" rel="noopener noreferrer" hidden>Reopen card checkout</a>
+      <button id="stopWaiting" type="button" hidden>Stop waiting</button>
+    </form>
   </section>
-  <section id="charge" class="card" aria-label="Take a payment">
-    <div class="label">Take a payment</div>
-    <div class="methods" role="radiogroup" aria-label="Payment method">
-      <label><input type="radio" name="payMethod" value="mpesa" checked> M-Pesa</label>
-      <label><input type="radio" name="payMethod" value="card"> Card</label>
+  <section aria-labelledby="todayTitle">
+    <div class="row"><h2 id="todayTitle">Today</h2><span id="today" class="caption"></span></div>
+    <div id="stats">
+      <div class="caption">Total received</div>
+      <div class="total">KES <span id="statSum">—</span></div>
+      <dl>
+        <div><dt>Paid</dt><dd id="statCount">—</dd></div>
+        <div><dt>Failed</dt><dd id="statFailed">—</dd></div>
+        <div><dt>Largest payment</dt><dd><span id="statBiggest">—</span><small id="statBiggestBy"></small></dd></div>
+      </dl>
+      <small id="statsError" role="status"></small>
     </div>
-    <div class="row">
-      <input id="chargePhone" inputmode="tel" autocomplete="tel" placeholder="0712 345 678">
-      <input id="chargeEmail" type="email" autocomplete="email" placeholder="you@example.com" hidden>
-      <input id="chargeAmount" type="number" min="1" max="150000" placeholder="Amount (KES)">
-      <button id="chargeBtn" type="button">Charge</button>
-    </div>
-    <div id="chargeStatus" role="status" aria-live="polite"></div>
+    <div class="row ledger"><h2>Recent payments</h2><span id="conn" role="status"><span id="connDot"></span><span id="connText">Connecting…</span></span></div>
+    <div id="banner" role="status"></div>
+    <ul id="feed"></ul>
+    <p id="empty">Loading payments…</p>
   </section>
-  <div id="banner" role="status" aria-live="polite"></div>
-  <h2>Recent payments</h2>
-  <ul id="feed"></ul>
-  <p id="empty">No payments yet — waiting for the first M-Pesa ping…</p>
 </main>
 <script>
 (function () {
@@ -110,7 +187,8 @@
   var audioCtx = null;
 
   function renderSoundBtn() {
-    soundBtn.textContent = soundOn ? '🔊 Sound on' : '🔇 Sound off';
+    soundBtn.title = soundOn ? 'Sound on' : 'Sound off';
+    document.getElementById('soundLabel').textContent = soundBtn.title;
     soundBtn.setAttribute('aria-pressed', String(soundOn));
   }
   soundBtn.addEventListener('click', function () {
@@ -147,7 +225,7 @@
   function fmtKES(n) { return Number(n || 0).toLocaleString('en-KE'); }
   function fmtTime(iso) {
     // new Date(bad) yields "Invalid Date" (no throw), so guard explicitly.
-    try { var d = new Date(iso); return isNaN(d.getTime()) ? (iso || '') : d.toLocaleString(); } catch (e) { return iso || ''; }
+    try { var d = new Date(iso); return isNaN(d.getTime()) ? (iso || '') : d.toLocaleString('en-KE', { timeZone:'Africa/Nairobi', day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' }); } catch (e) { return iso || ''; }
   }
   function displayPayer(p) {
     // Strip a leaked full phone from auto-generated "M-Pesa <phone>" names.
@@ -165,85 +243,83 @@
     elFailed.textContent = s.failed || 0;
     if (s.biggest) {
       elBig.textContent = 'KES ' + fmtKES(s.biggest.amount);
-      elBigBy.textContent = (s.biggest.payer || '') + ' · ' + (s.biggest.transactionId || '');
+      elBigBy.textContent = [displayPayer(s.biggest), s.biggest.transactionId].filter(Boolean).join(' · ');
     } else {
       elBig.textContent = '—';
       elBigBy.textContent = '';
     }
   }
 
+  function maskPhone(raw) {
+    var digits = String(raw || '').replace(/\D/g, '').replace(/^254/, '0');
+    if (digits.length === 9) digits = '0' + digits;
+    return digits.length >= 9 ? digits.slice(0, 4) + '***' + digits.slice(-3) : raw;
+  }
+
   function feedItem(p) {
     var li = document.createElement('li');
     if (!p.success) li.className = 'failed';
-    li.innerHTML =
-      '<div><div><strong>' + esc(displayPayer(p)) + '</strong> · <span class="amt">KES ' + fmtKES(p.amount) + '</span></div>' +
-      '<div class="sub">' + esc(p.phone || '') + ' · ' + esc(fmtTime(p.time)) + '</div></div>' +
-      '<div class="sub">' + esc(p.transactionId || '') + (p.success ? '' : ' · FAILED') + '</div>';
+    var info = [maskPhone(p.phone), fmtTime(p.time)].filter(Boolean).join(' · ');
+    li.innerHTML = '<div><strong>' + esc(displayPayer(p) || 'Customer') + '</strong>' +
+      '<div class="sub">' + esc(info) + '</div><div class="sub">' + esc(p.transactionId) + '</div></div>' +
+      '<div><strong>KES ' + fmtKES(p.amount) + '</strong><div class="state">' + (p.success ? 'Paid' : 'Failed') + '</div></div>';
     return li;
   }
 
+  function readJSON(r) {
+    if (!r.ok) throw new Error('Request failed');
+    return r.json();
+  }
+  var statsVersion = 0;
   function refreshStats() {
-    fetch('/api/stats').then(function (r) { return r.json(); }).then(renderStats).catch(function () {});
+    var version = ++statsVersion;
+    var error = document.getElementById('statsError');
+    fetch('/api/stats').then(readJSON).then(function (s) {
+      if (version !== statsVersion) return;
+      renderStats(s);
+      error.textContent = '';
+      document.getElementById('today').textContent = new Date().toLocaleDateString('en-KE', { timeZone:'Africa/Nairobi', weekday:'short', day:'numeric', month:'long' });
+    }).catch(function () {
+      if (version === statsVersion) error.textContent = 'Could not update today’s totals.';
+    });
   }
 
+  // Polling and SSE can report the same transaction. A later settlement
+  // replaces a failed prompt, but a delayed failure never replaces a receipt.
+  var seenPayments = new Map();
+  function recordPayment(p, initial) {
+    var key = p.transactionId || (p.payer + '|' + p.time);
+    var previous = seenPayments.get(key);
+    if (previous && (previous.success || !p.success || initial)) return false;
+    if (previous && previous.row) feed.removeChild(previous.row);
+    var row = feedItem(p);
+    row.paymentKey = key;
+    seenPayments.set(key, { success:p.success, row:row });
+    empty.hidden = true;
+    if (initial) feed.appendChild(row);
+    else feed.insertBefore(row, feed.firstChild);
+    while (feed.children.length > 20) {
+      seenPayments.get(feed.lastChild.paymentKey).row = null;
+      feed.removeChild(feed.lastChild);
+    }
+    return true;
+  }
   function loadInitial() {
-    fetch('/api/stats').then(function (r) { return r.json(); }).then(renderStats).catch(function () {});
-    fetch('/api/payments?limit=20').then(function (r) { return r.json(); }).then(function (arr) {
-      feed.innerHTML = '';
-      if (Array.isArray(arr) && arr.length) {
-        empty.style.display = 'none';
-        arr.forEach(function (p) { feed.appendChild(feedItem(p)); });
-      } else {
-        empty.style.display = '';
-      }
-    }).catch(function () {});
+    refreshStats();
+    fetch('/api/payments?limit=20').then(readJSON).then(function (arr) {
+      arr.forEach(function (p) { recordPayment(p, true); });
+      empty.textContent = 'No payments yet.';
+    }).catch(function () { empty.textContent = 'Could not load payment history. Refresh to retry.'; });
   }
 
   var bannerTimer = null;
-  function showBanner(p) {
-    banner.classList.remove('show', 'success', 'failed');
-    // Force reflow so shake animation replays on consecutive failures
-    void banner.offsetWidth;
-    if (p.success) {
-      banner.className = 'show success';
-      banner.innerHTML = '🎉 <strong>' + esc(displayPayer(p)) + '</strong> paid <strong>KES ' + fmtKES(p.amount) + '</strong>' +
-        '<div class="meta">' + esc(p.phone || '') + ' · ' + esc(fmtTime(p.time)) + ' · ' + esc(p.transactionId || '') + '</div>';
-    } else {
-      banner.className = 'show failed';
-      banner.innerHTML = '❌ Payment failed — <strong>' + esc(displayPayer(p) || 'Unknown') + '</strong>' +
-        (p.amount ? ' (KES ' + fmtKES(p.amount) + ')' : '') +
-        '<div class="meta">' + esc(p.phone || '') + ' · ' + esc(p.transactionId || '') + '</div>';
-    }
-    if (bannerTimer) clearTimeout(bannerTimer);
-    bannerTimer = setTimeout(function () { banner.classList.remove('show'); }, 8000);
-  }
-
-  function confettiExplosion() {
-    if (typeof confetti !== 'function') return;
-    var end = Date.now() + 2500;
-    confetti({ particleCount: 120, spread: 100, origin: { y: 0.6 } });
-    (function frame() {
-      confetti({ particleCount: 3, angle: 60, spread: 60, origin: { x: 0 } });
-      confetti({ particleCount: 3, angle: 120, spread: 60, origin: { x: 1 } });
-      if (Date.now() < end) requestAnimationFrame(frame);
-    })();
-  }
-
-  var seenPayments = {};
   function handlePayment(p) {
-    // SSE and the polling fallback can both report the same payment; the page
-    // must celebrate once, not twice (or not at all when SSE is buffered).
-    var key = p && (p.transactionId || (p.payer + '|' + p.time));
-    if (key && seenPayments[key]) return;
-    if (key) seenPayments[key] = 1;
-    showBanner(p);
-    empty.style.display = 'none';
-    feed.insertBefore(feedItem(p), feed.firstChild);
-    while (feed.children.length > 20) feed.removeChild(feed.lastChild);
-    if (p.success) {
-      confettiExplosion();
-      chaChing();
-    }
+    if (!recordPayment(p, false)) return;
+    banner.className = p.success ? 'ok' : 'error';
+    banner.textContent = (p.success ? 'Received' : 'Payment failed:') + ' KES ' + fmtKES(p.amount) + ' · ' + (displayPayer(p) || 'Customer');
+    clearTimeout(bannerTimer);
+    bannerTimer = setTimeout(function () { banner.textContent = ''; }, 8000);
+    if (p.success) chaChing();
     refreshStats();
   }
 
@@ -257,8 +333,6 @@
   function connect() {
     setConn('connecting');
     if (typeof EventSource === 'undefined') { setConn('down'); return; }
-    // BUG WAS HERE: listeners referenced a bare `es` that was never created,
-    // so connect() threw ReferenceError and the live feed never started.
     var es = new EventSource('/events');
     es.addEventListener('payment', function (ev) {
       setConn('live');
@@ -274,7 +348,6 @@
       setConn('down');
     };
   }
-  // ---- Real STK-push Charge panel ----
   var chargePhone = document.getElementById('chargePhone');
   var chargeEmail = document.getElementById('chargeEmail');
   var chargeAmount = document.getElementById('chargeAmount');
@@ -285,140 +358,152 @@
     var m = document.querySelector('input[name="payMethod"]:checked');
     return m ? m.value : 'mpesa';
   }
+  var fields = document.getElementById('fields');
+  var actionLabel = document.getElementById('actionLabel');
+  var cardLink = document.getElementById('cardLink');
+  var pendingCharge = null;
   function syncMethod() {
     var card = currentMethod() === 'card';
-    chargePhone.hidden = card;
-    chargeEmail.hidden = !card;
-    chargeBtn.textContent = card ? 'Pay by card' : 'Charge';
+    document.getElementById('phoneDetails').hidden = chargePhone.disabled = card;
+    document.getElementById('emailDetails').hidden = chargeEmail.disabled = !card;
+    actionLabel.textContent = card ? 'Open card checkout' : 'Send M-Pesa prompt';
+    setChargeStatus('');
   }
-  methodsLoop: for (var mi = 0; mi < methodRadios.length; mi++) {
+  for (var mi = 0; mi < methodRadios.length; mi++) {
     methodRadios[mi].addEventListener('change', syncMethod);
   }
-  if (methodRadios.length) syncMethod();
-  var pendingCharge = null; // { checkoutRequestID, timer }
+  syncMethod();
   function setChargeStatus(msg, cls) {
     chargeStatus.textContent = msg;
     chargeStatus.className = cls || '';
   }
+  function finish(msg, cls) {
+    if (pendingCharge) clearTimeout(pendingCharge.timer);
+    pendingCharge = null;
+    fields.disabled = chargeBtn.disabled = false;
+    document.getElementById('stopWaiting').hidden = true;
+    cardLink.hidden = true;
+    syncMethod();
+    setChargeStatus(msg, cls);
+  }
+  function manualDetails(charge) {
+    return 'Paybill ' + charge.paybill + ' · Account ' + (charge.accountReference || charge.checkoutRequestID);
+  }
   function resolvePendingCharge(p) {
     if (!pendingCharge || !p) return;
-    // Only the matching checkout may settle this charge. Confirming on ANY
-    // success payment (the old behaviour) marked the user paid whenever a
-    // stranger paid; unmatched events are just feed traffic for polling to own.
+    // Unrelated SSE traffic must never confirm the checkout being watched.
     var id = p.transactionId || p.checkoutRequestID;
     if (id !== pendingCharge.checkoutRequestID) return;
-    if (!p.success) {
-      // A failed STK prompt is not the end of the charge — the payer can still
-      // settle the invoice at the paybill. Keep the polling watch alive.
-      setChargeStatus('M-Pesa prompt failed or was cancelled. You can still pay paybill ' +
-        (pendingCharge.paybill || '615395') + ' · Account ' +
-        (pendingCharge.accountReference || id) + ' — still watching…', '');
-      return;
-    }
-    clearTimeout(pendingCharge.timer);
-    pendingCharge = null;
     if (p.success) {
-      setChargeStatus('Payment confirmed — thank you! 🎉', 'ok');
+      finish('Payment confirmed · KES ' + fmtKES(pendingCharge.amount) + ' · ' + id, 'ok');
+    } else if (pendingCharge.method === 'mpesa' && (pendingCharge.paybill || pendingCharge.accountReference)) {
+      // A failed prompt does not close a gateway invoice. Keep watching it.
+      var manual = pendingCharge.paybill ? manualDetails(pendingCharge) : 'Account ' + pendingCharge.accountReference;
+      setChargeStatus('M-Pesa prompt failed or was cancelled. Still checking for manual payment. ' + manual);
     } else {
+      finish('Payment failed: ' + (p.resultDesc || p.errorMessage || 'not approved.'), 'error');
     }
-    chargeBtn.disabled = false;
   }
   function pollChargeStatus(id, left) {
     if (!pendingCharge || pendingCharge.checkoutRequestID !== id) return;
-    if (left <= 0) return; // keep waiting on SSE; stop polling quietly
-    fetch('/api/pay/' + encodeURIComponent(id))
-      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (b) { return { ok: r.ok, body: b }; }); })
-      .then(function (res) {
-        if (!pendingCharge || pendingCharge.checkoutRequestID !== id) return;
-        var b = res.body || {};
-        if (b.status === 'confirmed' || b.success === true) {
-          var done = pendingCharge;
-          clearTimeout(done.timer);
-          pendingCharge = null;
-          setChargeStatus('Payment confirmed — thank you! 🎉', 'ok');
-          chargeBtn.disabled = false;
-          handlePayment({
-            payer: done.method === 'card' ? 'Card customer' : 'M-Pesa payer',
-            amount: done.amount,
-            phone: done.method === 'card' ? '' : maskPhone(done.phone),
-            time: new Date().toISOString(),
-            transactionId: id,
-            success: true
-          });
-        } else if (b.status === 'failed' || b.success === false) {
-          // A cancelled/ignored STK prompt does not end the charge: the payer
-          // can still settle the same invoice by paying the paybill by hand.
-          // Keep watching instead of dropping the only observer.
-          setChargeStatus('M-Pesa prompt failed or was cancelled. You can still pay paybill ' +
-            (pendingCharge.paybill || '615395') + ' · Account ' +
-            (pendingCharge.accountReference || id) + ' — still watching…', '');
-          if (left > 1) {
-            pendingCharge.timer = setTimeout(function () { pollChargeStatus(id, left - 1); }, 5000);
-          } else {
-            pendingCharge = null;
-            chargeBtn.disabled = false;
-          }
-        } else {
-          pendingCharge.timer = setTimeout(function () { pollChargeStatus(id, left - 1); }, 5000);
+    if (left <= 0) {
+      setChargeStatus('Not confirmed. Automatic checks ended. Still listening for live updates. Verify payment before retrying. Reference: ' + id);
+      document.getElementById('stopWaiting').hidden = false;
+      return;
+    }
+    function scheduleNext() {
+      if (pendingCharge && pendingCharge.checkoutRequestID === id) {
+        pendingCharge.timer = setTimeout(function () { pollChargeStatus(id, left - 1); }, 5000);
+      }
+    }
+    fetch('/api/pay/' + encodeURIComponent(id)).then(readJSON).then(function (b) {
+      if (!pendingCharge || pendingCharge.checkoutRequestID !== id) return;
+      if (b.status === 'confirmed' || b.success === true) {
+        var done = pendingCharge;
+        var receipt = {
+          payer: done.method === 'card' ? 'Card customer' : 'M-Pesa payer',
+          amount: done.amount,
+          phone: done.method === 'card' ? '' : maskPhone(done.phone),
+          time: new Date().toISOString(), transactionId: id, success: true
+        };
+        resolvePendingCharge(receipt);
+        handlePayment(receipt);
+      } else {
+        if (b.status === 'failed' || b.success === false) {
+          resolvePendingCharge({ transactionId:id, success:false, resultDesc:b.resultDesc });
         }
-      })
-      .catch(function () {
-        if (pendingCharge && pendingCharge.checkoutRequestID === id) {
-          pendingCharge.timer = setTimeout(function () { pollChargeStatus(id, left - 1); }, 5000);
-        }
-      });
+        scheduleNext();
+      }
+    }).catch(scheduleNext);
   }
-  if (chargeBtn) {
-    chargeBtn.addEventListener('click', function () {
-      var method = currentMethod();
-      var phone = (chargePhone.value || '').trim();
-      var email = (chargeEmail.value || '').trim();
-      var amount = Number(chargeAmount.value);
-      chargeBtn.disabled = true;
-      setChargeStatus(method === 'card' ? 'Creating card checkout…' : 'Sending STK push…', '');
-      fetch('/api/pay', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ method: method, phone: phone, email: email, amount: amount })
-      }).then(function (r) {
-        return r.json().catch(function () { return {}; }).then(function (b) { return { status: r.status, body: b }; });
-      }).then(function (res) {
-        var b = res.body || {};
-        if (res.status === 501) {
-          setChargeStatus('Setup mode: set LAGO_API_KEY to enable charges via the Lago gateway.', 'error');
-          chargeBtn.disabled = false;
-        } else if (res.status === 400) {
-          setChargeStatus('Check details: ' + (b.error || 'invalid phone or amount.'), 'error');
-          chargeBtn.disabled = false;
-        } else if (res.status === 502 || b.errorMessage) {
-          setChargeStatus('M-Pesa error: ' + (b.errorMessage || 'STK push failed.'), 'error');
-          chargeBtn.disabled = false;
-        } else if (b.checkoutRequestID) {
-          if (method === 'card' && b.paymentUrl) {
-            setChargeStatus('Opening secure card checkout — enter your card to pay KES ' + fmtKES(amount) + '…', 'ok');
-            window.open(b.paymentUrl, '_blank', 'noopener');
-            pendingCharge = { checkoutRequestID: b.checkoutRequestID, timer: null, amount: amount, phone: phone, method: method };
-            pendingCharge.timer = setTimeout(function () { pollChargeStatus(b.checkoutRequestID, 30); }, 4000);
-          } else {
-            var manualRef = b.accountReference || b.checkoutRequestID;
-            setChargeStatus('Check ' + phone + ' — enter your M-Pesa PIN to pay KES ' + fmtKES(amount) + '…' +
-              (b.paybill ? ' Manual paybill: ' + b.paybill + ' · Account ' + manualRef : ''), 'ok');
-            pendingCharge = { checkoutRequestID: b.checkoutRequestID, timer: null, amount: amount, phone: phone, method: method, paybill: b.paybill, accountReference: b.accountReference };
-            // Poll for ~10 minutes, not 25s: a payer who ignores the STK prompt
-            // and pays the paybill by hand needs time to finish, and the invoice
-            // is the only place this page learns about that payment.
-            pendingCharge.timer = setTimeout(function () { pollChargeStatus(b.checkoutRequestID, 120); }, 5000);
-          }
-        } else {
-          setChargeStatus('Unexpected response — please try again.', 'error');
-          chargeBtn.disabled = false;
+  document.getElementById('stopWaiting').addEventListener('click', function () {
+    finish('Status unknown. This does not cancel payment. Verify the transaction before charging again.', 'error');
+  });
+  function invalid(input, msg) {
+    setChargeStatus(msg, 'error');
+    input.focus();
+  }
+  function submitCharge(event) {
+    if (event) event.preventDefault();
+    if (chargeBtn.disabled) return;
+    var method = currentMethod();
+    var card = method === 'card';
+    var phone = card ? '' : chargePhone.value.trim();
+    var email = card ? chargeEmail.value.trim() : '';
+    var amount = Number(chargeAmount.value);
+    if (!/^\d+$/.test(chargeAmount.value) || amount < 1 || amount > 150000) {
+      return invalid(chargeAmount, 'Enter a whole amount from KES 1 to 150,000.');
+    }
+    if (!card && (/[^0-9+\s\-().]/.test(phone) || !/^(?:0|254)?[71]\d{8}$/.test(phone.replace(/\D/g, '')))) {
+      return invalid(chargePhone, 'Enter a Kenyan mobile number, such as 0712 345 678.');
+    }
+    if (card && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      return invalid(chargeEmail, 'Enter a customer email, such as name@example.com.');
+    }
+    fields.disabled = chargeBtn.disabled = true;
+    actionLabel.textContent = 'Requesting payment…';
+    setChargeStatus(card ? 'Creating card checkout…' : 'Sending M-Pesa prompt…');
+    fetch('/api/pay', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ method:method, phone:phone, email:email, amount:amount })
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (b) { return { status:r.status, body:b }; });
+    }).then(function (res) {
+      var b = res.body || {};
+      if (res.status === 501) {
+        return finish((card ? 'Card' : 'M-Pesa') + ' payments are not configured. Contact your administrator.', 'error');
+      }
+      if (res.status === 400) {
+        return finish('Check the payment details. ' + (b.errorMessage || 'The request was rejected.'), 'error');
+      }
+      if (res.status < 200 || res.status >= 300 || b.errorMessage || !b.checkoutRequestID) {
+        return finish((card ? 'Card' : 'M-Pesa') + ' error: ' + (b.errorMessage || 'No confirmation. Check payment history before retrying.'), 'error');
+      }
+      if (card) {
+        if (!/^https:\/\//i.test(b.paymentUrl || '')) {
+          return finish('No secure card link was returned. Check invoice ' + b.checkoutRequestID + ' before retrying.', 'error');
         }
-      }).catch(function () {
-        setChargeStatus('Network error — could not reach /api/pay.', 'error');
-        chargeBtn.disabled = false;
-      });
+        cardLink.href = b.paymentUrl;
+        cardLink.hidden = false;
+        setChargeStatus('Waiting for card payment of KES ' + fmtKES(amount) + '. If the new tab did not open, use the link below.');
+        window.open(b.paymentUrl, '_blank', 'noopener,noreferrer');
+      } else {
+        setChargeStatus('Check ' + maskPhone(phone) + ' for the KES ' + fmtKES(amount) + ' prompt. Waiting for approval.' +
+          (b.paybill ? ' Manual payment: ' + manualDetails(b) : ''));
+      }
+      actionLabel.textContent = 'Awaiting payment…';
+      pendingCharge = { checkoutRequestID:b.checkoutRequestID, amount:amount, phone:phone, method:method,
+        paybill:b.paybill, accountReference:b.accountReference };
+      // Manual M-Pesa settlement can take several minutes after a missed prompt.
+      pendingCharge.timer = setTimeout(function () { pollChargeStatus(b.checkoutRequestID, card ? 30 : 120); }, card ? 4000 : 5000);
+    }).catch(function () {
+      finish('Connection interrupted. Check payment history before retrying.', 'error');
     });
   }
+  fields.addEventListener('input', function () { setChargeStatus(''); });
+  chargeBtn.addEventListener('click', submitCharge);
+  document.getElementById('charge').addEventListener('submit', submitCharge);
 
   loadInitial();
   connect();
