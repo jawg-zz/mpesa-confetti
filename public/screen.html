@@ -47,9 +47,10 @@
   .conn i { width:9px; height:9px; border-radius:50%; background:#f59e0b; display:inline-block; }
   .conn i.live { background:#22c55e; box-shadow:0 0 0 4px rgba(34,197,94,.18); }
   .conn i.down { background:#ef4444; }
-  .ghost { cursor:pointer; border:1px solid var(--line); background:rgba(255,255,255,.06); color:var(--cream); border-radius:999px; padding:8px 14px; font-size:.82rem; font-weight:600; text-decoration:none; line-height:1; white-space:nowrap; }
+  .ghost { display:inline-flex; align-items:center; justify-content:center; min-height:40px; cursor:pointer; border:1px solid var(--line); background:rgba(255,255,255,.06); color:var(--cream); border-radius:999px; padding:8px 14px; font-size:.82rem; font-weight:600; text-decoration:none; line-height:1; white-space:nowrap; }
   .ghost:hover { background:rgba(255,255,255,.12); }
-  .ghost.icon { padding:8px 11px; font-size:.95rem; }
+  .ghost:focus-visible { outline:2px solid var(--gold); outline-offset:3px; }
+  .ghost.icon { width:44px; height:44px; padding:0; font-size:.95rem; }
   #soundBtn.locked { border-color:rgba(252,211,77,.5); color:var(--gold); }
 
   /* ── stage & shared scene behaviour ──────────────────── */
@@ -110,7 +111,7 @@
   #paid.show::after { animation:seal-sweep 1.35s ease-out both; }
   .mode-paid #idle { position:relative; inset:auto; width:100%; height:100%; opacity:1; visibility:visible; pointer-events:auto; transform:none; }
   .mode-paid #idle h1 { display:none; }
-  .mode-paid #paid.show { position:relative; inset:auto; flex:0 0 auto; width:100%; min-height:clamp(270px,38vh,390px); padding:clamp(16px,2.2vh,24px); border:1px solid rgba(110,231,183,.2); border-radius:22px; background:radial-gradient(ellipse at 50% 18%,rgba(52,211,153,.14),transparent 54%),linear-gradient(145deg,rgba(10,30,37,.92),rgba(7,12,27,.96)); box-shadow:inset 0 1px rgba(255,255,255,.06),0 14px 38px rgba(0,0,0,.18); opacity:1; visibility:visible; pointer-events:auto; transform:none; }
+  .mode-paid #paid.show { position:relative; inset:auto; flex:0 0 auto; width:100%; min-height:clamp(270px,38vh,390px); padding:clamp(16px,2.2vh,24px); border:1px solid rgba(110,231,183,.2); border-left:3px solid var(--green); border-radius:22px; background:radial-gradient(ellipse at 50% 18%,rgba(52,211,153,.14),transparent 54%),linear-gradient(145deg,rgba(10,30,37,.92),rgba(7,12,27,.96)); box-shadow:inset 0 1px rgba(255,255,255,.06),0 14px 38px rgba(0,0,0,.18); opacity:1; visibility:visible; pointer-events:auto; transform:none; }
   .mode-paid #paid::before { width:min(64%,31vh); box-shadow:0 0 0 12px rgba(52,211,153,.04),0 0 0 24px rgba(252,211,77,.025),inset 0 0 36px rgba(52,211,153,.06); }
   .mode-paid #paid::after { width:min(84%,36vh); }
   .mode-paid #paid .checkwrap { width:clamp(58px,9vh,88px); height:clamp(58px,9vh,88px); margin-bottom:clamp(8px,1.3vh,14px); }
@@ -126,7 +127,8 @@
   #failed  { background:radial-gradient(circle at 50% 46%, rgba(251,113,133,.16), transparent 64%); }
   .kicker { margin:0 0 1.4vh; text-transform:uppercase; letter-spacing:.3em; font-weight:700; font-size:clamp(.66rem,1.5vh,.86rem); color:var(--muted); }
   #pending .kicker { color:var(--gold); }
-  #paid .kicker { color:var(--mint); }
+  #paid .kicker { color:var(--mint); display:inline-flex; align-items:center; justify-content:center; gap:9px; }
+  .paid-indicator { width:8px; height:8px; flex:none; border-radius:50%; background:var(--green); box-shadow:0 0 0 4px rgba(52,211,153,.13); animation:breathe 2.1s ease-in-out infinite; }
   #failed .kicker { color:var(--pink); }
   .amount { font-weight:800; font-variant-numeric:tabular-nums; letter-spacing:-.025em; line-height:.95; }
   #pending .amount, #failed .amount { font-size:clamp(2.3rem, min(9.4vh, 10vw), 6.4rem); }
@@ -156,10 +158,10 @@
   #paid.celebrating .check .ring { animation:draw .7s ease forwards .05s,ring-glow 1.8s ease-in-out .8s 2; }
   #paid.celebrating .check .tick { animation:draw .45s ease forwards .6s; }
   @keyframes draw { to { stroke-dashoffset:0; } }
-  .paid-by { margin:1vh 0 0; display:flex; flex-direction:column; align-items:center; gap:.35vh; max-width:92vw; }
-  .paid-asante { color:var(--gold); font-size:clamp(.68rem,1.45vh,.9rem); font-weight:800; letter-spacing:.34em; }
+  .paid-by { margin:1vh 0 0; display:flex; flex-direction:column; align-items:center; gap:.25vh; max-width:92vw; }
+  .paid-label { color:var(--muted); font-size:clamp(.62rem,1.25vh,.78rem); font-weight:750; letter-spacing:.22em; }
   .paid-name { font-weight:750; text-transform:none; letter-spacing:-.025em; font-size:clamp(1.35rem,4.2vh,3rem); overflow-wrap:anywhere; }
-  .paid-meta { margin:1.4vh 0 0; padding:.55em 1em; border:1px solid rgba(255,255,255,.1); border-radius:999px; background:rgba(255,255,255,.035); color:var(--muted); font-size:clamp(.72rem,1.55vh,.98rem); font-family:ui-monospace, SFMono-Regular, Menlo, monospace; word-break:break-all; max-width:92vw; }
+  .paid-meta { margin:1.2vh 0 0; padding:.65em .3em 0; border:0; border-top:1px dashed rgba(255,255,255,.16); border-radius:0; background:transparent; color:var(--muted); font-size:clamp(.72rem,1.45vh,.92rem); font-family:ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap:anywhere; max-width:100%; width:min(100%,44rem); }
   .paid-thanks { margin:2.4vh 0 0; color:#d1fae5; font-size:clamp(.86rem,1.8vh,1.1rem); letter-spacing:.02em; }
 
   .xwrap { width:clamp(58px,11vh,100px); height:clamp(58px,11vh,100px); margin-bottom:clamp(10px,2.2vh,22px); border-radius:50%; display:grid; place-items:center; background:rgba(251,113,133,.13); border:1px solid rgba(251,113,133,.4); color:var(--pink); font-size:clamp(1.7rem,5.4vh,3rem); font-weight:700; }
@@ -206,7 +208,7 @@
     .brand .word { font-size:1.12rem; }
     .brand .tag, #clock, #connText { display:none; }
     .top-right { gap:6px; }
-    #soundBtn { min-width:34px; padding:8px 10px; font-size:0; text-align:center; }
+    #soundBtn { min-width:44px; min-height:44px; padding:8px 10px; font-size:0; text-align:center; }
     #soundBtn::before { content:"♫"; font-size:1rem; }
   }
   @media (max-height: 560px) {
@@ -254,11 +256,11 @@
           <svg class="seal-glints" viewBox="0 0 200 200" focusable="false"><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g></svg>
           <svg viewBox="0 0 120 120" class="check"><circle cx="60" cy="60" r="52" class="ring"/><path d="M36 62 l16 16 l32 -36" class="tick"/></svg>
         </div>
-        <p class="kicker">Payment received</p>
+        <p class="kicker"><span class="paid-indicator" aria-hidden="true"></span>Payment confirmed</p>
         <div class="amount" id="paidAmount">KES 0</div>
-        <p class="paid-by"><span class="paid-asante">ASANTE</span><span class="paid-name" id="paidBy">Customer</span></p>
+        <p class="paid-by"><span class="paid-label">PAID BY</span><span class="paid-name" id="paidBy">Customer</span></p>
         <p class="paid-meta" id="paidMeta"></p>
-        <p class="paid-thanks">Thank you for choosing Spidmax.</p>
+        <p class="paid-thanks">Asante for choosing Spidmax.</p>
       </section>
     </div>
     <aside class="recent" aria-label="Recent confirmations">

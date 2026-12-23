@@ -41,7 +41,7 @@ describe('counter screen page (public/screen.html)', () => {
   });
 
   it('uses a personalized payment seal without a confetti splash', () => {
-    assert.match(html, /class="paid-asante">ASANTE<\/span>/);
+    assert.match(html, /class="paid-label">PAID BY<\/span>/);
     assert.match(html, /function celebrationName\(p\)/);
     assert.match(html, /@keyframes seal-arrive/);
     assert.match(html, /@keyframes seal-sweep/);
@@ -68,6 +68,8 @@ describe('counter screen page (public/screen.html)', () => {
     const recent = html.indexOf('<aside class="recent"');
     assert.ok(idle >= 0 && paid > idle && paid < recent, 'paid card should sit inside idle before recent confirmations');
     assert.match(html, /name === 'paid' && k === 'idle'/);
+    assert.match(html, /\.ghost:focus-visible/);
+    assert.match(html, /width:44px; height:44px/);
   });
 
   it('is served at /screen', async () => {
