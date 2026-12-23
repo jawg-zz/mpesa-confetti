@@ -40,6 +40,14 @@ describe('counter screen page (public/screen.html)', () => {
     assert.match(html, /pendingStaleTimer = setTimeout/);
   });
 
+  it('uses a personalized Asante reveal and bounded star volleys', () => {
+    assert.match(html, /class="paid-asante">ASANTE<\/span>/);
+    assert.match(html, /function celebrationName\(p\)/);
+    assert.match(html, /shapes: \['star', 'circle'\]/);
+    assert.match(html, /\[180, 560, 940, 1320\]/);
+    assert.doesNotMatch(html, /requestAnimationFrame\(frame\)/);
+  });
+
   it('loads only same-origin assets (no CDN dependencies)', () => {
     assert.match(html, /src="\/vendor\/confetti\.browser\.min\.js"/);
     assert.doesNotMatch(html, /https?:\/\//);

@@ -44,7 +44,7 @@
   #soundBtn.locked { border-color:rgba(252,211,77,.5); color:var(--gold); }
 
   /* ── stage & shared scene behaviour ──────────────────── */
-  .stage { position:relative; z-index:1; margin:0 3vw; min-height:0; }
+  .stage { position:relative; z-index:3; margin:0 3vw; min-height:0; }
   .scene {
     position:absolute; inset:0; opacity:0; visibility:hidden; pointer-events:none;
     transition:opacity .32s ease, transform .32s ease, visibility .32s;
@@ -93,7 +93,11 @@
   /* ── overlays (pending / paid / failed) ──────────────── */
   .overlay { display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:0 2vw; }
   #pending { background:radial-gradient(circle at 50% 46%, rgba(251,191,36,.16), transparent 64%); }
-  #paid    { background:radial-gradient(circle at 50% 42%, rgba(52,211,153,.2), transparent 68%); }
+  #paid    { background:linear-gradient(155deg, rgba(6,33,27,.72), rgba(7,12,27,.82) 68%); isolation:isolate; overflow:hidden; }
+  #paid::before { content:""; position:absolute; z-index:0; width:min(72vw,68vh); aspect-ratio:1; border:1px solid rgba(252,211,77,.22); border-radius:50%; box-shadow:0 0 0 18px rgba(52,211,153,.035), 0 0 0 44px rgba(252,211,77,.025); opacity:0; transform:scale(.7); pointer-events:none; }
+  #paid.show::before { animation:asante-halo 1.15s cubic-bezier(.16,1,.3,1) both; }
+  @keyframes asante-halo { 0% { opacity:0; transform:scale(.7); } 42% { opacity:1; } 100% { opacity:.55; transform:scale(1); } }
+  #paid > * { position:relative; z-index:1; }
   #failed  { background:radial-gradient(circle at 50% 46%, rgba(251,113,133,.16), transparent 64%); }
   .kicker { margin:0 0 1.4vh; text-transform:uppercase; letter-spacing:.3em; font-weight:700; font-size:clamp(.66rem,1.5vh,.86rem); color:var(--muted); }
   #pending .kicker { color:var(--gold); }
@@ -124,18 +128,20 @@
   #paid.show .check .ring { animation:draw .7s ease forwards .05s; }
   #paid.show .check .tick { animation:draw .45s ease forwards .6s; }
   @keyframes draw { to { stroke-dashoffset:0; } }
-  .paid-by { margin:.6vh 0 0; font-weight:700; text-transform:uppercase; letter-spacing:.06em; font-size:clamp(1.25rem,4vh,2.8rem); }
-  .paid-meta { margin:1vh 0 0; color:var(--muted); font-size:clamp(.8rem,1.8vh,1.1rem); font-family:ui-monospace, SFMono-Regular, Menlo, monospace; word-break:break-all; max-width:92vw; }
-  .paid-thanks { margin:2.4vh 0 0; color:#d1fae5; font-size:clamp(.9rem,2vh,1.2rem); }
+  .paid-by { margin:1vh 0 0; display:flex; flex-direction:column; align-items:center; gap:.35vh; max-width:92vw; }
+  .paid-asante { color:var(--gold); font-size:clamp(.68rem,1.45vh,.9rem); font-weight:800; letter-spacing:.34em; }
+  .paid-name { font-weight:750; text-transform:none; letter-spacing:-.025em; font-size:clamp(1.35rem,4.2vh,3rem); overflow-wrap:anywhere; }
+  .paid-meta { margin:1.4vh 0 0; padding:.55em 1em; border:1px solid rgba(255,255,255,.1); border-radius:999px; background:rgba(255,255,255,.035); color:var(--muted); font-size:clamp(.72rem,1.55vh,.98rem); font-family:ui-monospace, SFMono-Regular, Menlo, monospace; word-break:break-all; max-width:92vw; }
+  .paid-thanks { margin:2.4vh 0 0; color:#d1fae5; font-size:clamp(.86rem,1.8vh,1.1rem); letter-spacing:.02em; }
 
   .xwrap { width:clamp(58px,11vh,100px); height:clamp(58px,11vh,100px); margin-bottom:clamp(10px,2.2vh,22px); border-radius:50%; display:grid; place-items:center; background:rgba(251,113,133,.13); border:1px solid rgba(251,113,133,.4); color:var(--pink); font-size:clamp(1.7rem,5.4vh,3rem); font-weight:700; }
   #failed.show .xwrap { animation:pop .4s ease both; }
   #paid.show .checkwrap { animation:pop .45s cubic-bezier(.2,1.4,.4,1) both; }
   #paid.show .amount { animation:amount-arrive .58s cubic-bezier(.16,1,.3,1) .12s both; }
-  #paid.show .paid-by { animation:guest-arrive .42s ease-out .24s both; }
+  #paid.show .paid-by { animation:guest-arrive .48s cubic-bezier(.2,.8,.2,1) .32s both; }
   @keyframes pop { from { transform:scale(.6); opacity:0; } to { transform:scale(1); opacity:1; } }
   @keyframes amount-arrive { from { transform:translateY(18px) scale(.88); opacity:0; } to { transform:none; opacity:1; } }
-  @keyframes guest-arrive { from { transform:translateY(10px); opacity:0; } to { transform:none; opacity:1; } }
+  @keyframes guest-arrive { from { transform:translateY(12px) scale(.96); opacity:0; } to { transform:none; opacity:1; } }
 
   /* ── merchant ledger strip ───────────────────────────── */
   .ledger {
@@ -158,12 +164,21 @@
     .recent { display:none; }
     .ledger { justify-content:center; }
   }
+  @media (max-width: 600px) {
+    .top { padding:10px 3vw; gap:8px; }
+    .brand { gap:7px; }
+    .brand .word { font-size:1.12rem; }
+    .brand .tag, #clock, #connText { display:none; }
+    .top-right { gap:6px; }
+    #soundBtn { min-width:34px; padding:8px 10px; font-size:0; text-align:center; }
+    #soundBtn::before { content:"♫"; font-size:1rem; }
+  }
   @media (max-height: 560px) {
     .brand .tag, .clock { display:none; }
     .payhelp { display:none; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .blob, .pulse span, .ledger-label .live-dot, #recentList li, #paid.show .checkwrap, #paid.show .amount, #paid.show .paid-by, #failed.show .xwrap { animation:none !important; }
+    .blob, .pulse span, .ledger-label .live-dot, #recentList li, #paid::before, #paid.show .checkwrap, #paid.show .amount, #paid.show .paid-by, #failed.show .xwrap { animation:none !important; }
     .scene { transition:none; }
   }
 </style>
@@ -179,7 +194,7 @@
   <div class="top-right">
     <span id="clock" class="clock">--:--</span>
     <span class="conn"><i id="connDot"></i><span id="connText">Connecting…</span></span>
-    <button id="soundBtn" class="ghost locked" type="button" aria-pressed="true">Tap for sound</button>
+    <button id="soundBtn" class="ghost locked" type="button" aria-label="Toggle celebration sound" aria-pressed="true">Tap for sound</button>
     <button id="fsBtn" class="ghost icon" type="button" aria-label="Toggle fullscreen" title="Fullscreen (F)"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg></button>
     <a class="ghost icon" href="/" aria-label="Merchant dashboard" title="Merchant dashboard"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8"/></svg></a>
   </div>
@@ -218,11 +233,11 @@
     <div class="checkwrap" aria-hidden="true">
       <svg viewBox="0 0 120 120" class="check"><circle cx="60" cy="60" r="52" class="ring"/><path d="M36 62 l16 16 l32 -36" class="tick"/></svg>
     </div>
-    <p class="kicker">Payment confirmed</p>
+    <p class="kicker">Payment received</p>
     <div class="amount" id="paidAmount">KES 0</div>
-    <p class="paid-by" id="paidBy">Customer</p>
+    <p class="paid-by"><span class="paid-asante">ASANTE</span><span class="paid-name" id="paidBy">Customer</span></p>
     <p class="paid-meta" id="paidMeta"></p>
-    <p class="paid-thanks">Thank you — have a great day.</p>
+    <p class="paid-thanks">Thank you for choosing Spidmax.</p>
   </section>
 
   <!-- failed -->
@@ -351,6 +366,12 @@
     // Strip a leaked full phone from auto-generated "M-Pesa <phone>" names.
     return String((p && p.payer) == null ? '' : p.payer).replace(/^M-Pesa\s+\+?\d{9,15}/, 'M-Pesa');
   }
+  function celebrationName(p) {
+    var label = displayPayer(p);
+    var phone = p && p.phone ? ' (' + p.phone + ')' : '';
+    if (phone && !/^M-Pesa\b/.test(label) && label.slice(-phone.length) === phone) label = label.slice(0, -phone.length);
+    return label.trim();
+  }
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
@@ -382,15 +403,16 @@
   // ── confetti ───────────────────────────────────────────
   function runConfetti() {
     if (typeof confetti !== 'function') return;
-    var opts = { colors: COLORS, zIndex: 200, disableForReducedMotion: true };
+    var opts = { zIndex: 2, disableForReducedMotion: true };
     // One hero burst plus four deliberate side-cannon accents. Avoid the old
     // per-frame loop, which spawned hundreds of concurrent animations and
     // stuttered on counter TVs/tablets.
-    confetti(Object.assign({ particleCount: 76, spread: 78, origin: { x: 0.5, y: 0.57 }, startVelocity: 38, ticks: 150, scalar: 1.05, useWorker: true }, opts));
-    [160, 520, 880, 1240].forEach(function (delay, i) {
+    var palette = ['#fcd34d', '#34d399', '#f8f3e7', '#a7f3d0', '#fbbf24'];
+    confetti(Object.assign({ particleCount: 32, spread: 92, origin: { x: 0.5, y: 0.74 }, startVelocity: 32, gravity: 0.86, ticks: 128, scalar: 0.9, shapes: ['star', 'circle'], colors: palette, useWorker: true }, opts));
+    [180, 560, 940, 1320].forEach(function (delay, i) {
       setTimeout(function () {
         var left = i % 2 === 0;
-        confetti(Object.assign({ particleCount: 16, angle: left ? 62 : 118, spread: 54, origin: { x: left ? 0.04 : 0.96, y: 0.68 }, startVelocity: 32, ticks: 120, scalar: 0.92, useWorker: true }, opts));
+        confetti(Object.assign({ particleCount: 8, angle: left ? 62 : 118, spread: 48, origin: { x: left ? 0.04 : 0.96, y: 0.82 }, startVelocity: 27, gravity: 0.9, ticks: 108, scalar: 0.86, shapes: ['star', 'circle'], colors: palette, useWorker: true }, opts));
       }, delay);
     });
   }
@@ -456,7 +478,7 @@
 
   function showPaid(p) {
     $('paidAmount').textContent = 'KES ' + fmtKES(p.amount);
-    $('paidBy').textContent = displayPayer(p) || 'Customer';
+    $('paidBy').textContent = celebrationName(p) || 'Customer';
     var meta = [];
     if (p.phone) meta.push(p.phone);
     if (p.transactionId) meta.push('Ref ' + shortRef(p.transactionId));
