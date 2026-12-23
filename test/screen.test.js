@@ -70,6 +70,9 @@ describe('counter screen page (public/screen.html)', () => {
     assert.match(html, /name === 'paid' && k === 'idle'/);
     assert.match(html, /\.ghost:focus-visible/);
     assert.match(html, /width:44px; height:44px/);
+    assert.match(html, /class="screen-wave" aria-hidden="true"/);
+    assert.match(html, /@keyframes resonance-ring/);
+    assert.match(html, /\.mode-paid \.screen-wave \{ opacity:0; \}/);
   });
 
   it('is served at /screen', async () => {

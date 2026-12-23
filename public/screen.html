@@ -26,7 +26,23 @@
   @keyframes panel-reveal { from { opacity:0; transform:translateX(18px) scale(.98); } to { opacity:1; transform:none; } }
   @keyframes crest-turn { to { transform:rotate(360deg); } }
   @keyframes frame-idle { from { opacity:.24; transform:scale(.997); } to { opacity:.52; transform:scale(1); } }
+  @keyframes resonance-ring { 0% { opacity:0; transform:scale(.18); } 13% { opacity:.7; } 72% { opacity:.28; } 100% { opacity:0; transform:scale(2.35); } }
+  @keyframes grid-answer { 0% { opacity:.34; transform:scale(1); } 35% { opacity:.72; transform:scale(1.035); } 100% { opacity:.34; transform:scale(1); } }
+  @keyframes light-current { 0% { transform:translate3d(0,0,0) scale(1); opacity:.24; } 46% { transform:translate3d(4vmax,-2vmax,0) scale(1.18); opacity:.42; } 100% { transform:translate3d(0,0,0) scale(1); opacity:.24; } }
+  @keyframes frame-answer { 0% { opacity:.35; transform:scale(.997); } 35% { opacity:1; transform:scale(1); } 100% { opacity:.5; transform:scale(.997); } }
+  @keyframes hud-answer { 0% { transform:translateY(0); } 24% { transform:translateY(-3px); } 58% { transform:translateY(1px); } 100% { transform:translateY(0); } }
   .bg { position:fixed; inset:0; overflow:hidden; z-index:0; pointer-events:none; }
+  .screen-wave { position:fixed; z-index:2; inset:0; overflow:hidden; pointer-events:none; opacity:0; }
+  .screen-wave::before,.screen-wave::after { content:""; position:absolute; width:min(52vw,72vh); aspect-ratio:1; left:50%; top:49%; border:1px solid rgba(110,231,183,.68); border-radius:50%; box-shadow:0 0 44px rgba(52,211,153,.12),inset 0 0 28px rgba(52,211,153,.06); }
+  .screen-wave::after { border-color:rgba(252,211,77,.48); box-shadow:0 0 42px rgba(252,211,77,.1); }
+  .mode-paid .screen-wave { opacity:1; }
+  .mode-paid .screen-wave::before { animation:resonance-ring 1.7s cubic-bezier(.16,.65,.3,1) both; }
+  .mode-paid .screen-wave::after { animation:resonance-ring 1.7s cubic-bezier(.16,.65,.3,1) .18s both; }
+  .mode-paid::before { animation:grid-answer 1.35s ease-out both; }
+  .mode-paid .blob { animation:light-current 1.8s cubic-bezier(.2,.65,.3,1) both; }
+  .mode-paid .stage::before { animation:frame-answer 1.9s ease-out both; }
+  .mode-paid .top,.mode-paid .ledger { animation:hud-answer .76s cubic-bezier(.2,.8,.2,1) both; }
+  .mode-paid #idle.show .paycard { animation:amount-arrive .68s cubic-bezier(.16,1,.3,1) .22s both; }
   .blob { position:absolute; width:58vmax; height:58vmax; border-radius:50%; filter:blur(95px); opacity:.24; animation:drift 24s ease-in-out infinite alternate; }
   .b1 { background:#f59e0b; left:-22vmax; top:-26vmax; }
   .b2 { background:#fb7185; right:-24vmax; top:-16vmax; animation-delay:-8s; }
@@ -238,7 +254,8 @@
     .payhelp { display:none; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .blob, body::after, .top, .brand .mark, .brand .tag::after, .stage::before, .pulse span, .ledger-label .live-dot, .ledger, #idle.show .eyebrow, #idle.show h1, #idle.show .paycard, #idle.show .recent, #recentList li, #paid::before, #paid::after, #paid.celebrating *, #failed.show .xwrap { animation:none !important; }
+    .blob, body::after, .top, .brand .mark, .brand .tag::after, .stage::before, .pulse span, .ledger-label .live-dot, .ledger, #idle.show .eyebrow, #idle.show h1, #idle.show .paycard, #idle.show .recent, #recentList li, #paid::before, #paid::after, #paid.celebrating *, .screen-wave, .screen-wave::before, .screen-wave::after, .mode-paid .paycard, #failed.show .xwrap { animation:none !important; }
+    .mode-paid .screen-wave { opacity:0; }
     #paid .check .ring, #paid .check .tick { stroke-dashoffset:0; }
     .scene { transition:none; }
   }
@@ -246,6 +263,7 @@
 </head>
 <body class="mode-idle">
 <div class="bg" aria-hidden="true"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span></div>
+<div class="screen-wave" aria-hidden="true"></div>
 
 <header class="top">
   <div class="brand">
