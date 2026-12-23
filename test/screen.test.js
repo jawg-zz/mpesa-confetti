@@ -45,6 +45,10 @@ describe('counter screen page (public/screen.html)', () => {
     assert.match(html, /function celebrationName\(p\)/);
     assert.match(html, /@keyframes seal-arrive/);
     assert.match(html, /@keyframes seal-sweep/);
+    assert.match(html, /@keyframes ring-glow/);
+    assert.match(html, /classList\.remove\('celebrating'\)/);
+    assert.match(html, /classList\.add\('celebrating'\)/);
+    assert.match(html, /prefers-reduced-motion: reduce/);
     assert.doesNotMatch(html, /runConfetti|particleCount|confetti\(/i);
     assert.doesNotMatch(html, /requestAnimationFrame\(frame\)/);
   });
