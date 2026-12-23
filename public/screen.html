@@ -110,8 +110,19 @@
   #paid.show::before { animation:seal-arrive 1.05s cubic-bezier(.16,1,.3,1) both; }
   #paid.show::after { animation:seal-sweep 1.35s ease-out both; }
   .mode-paid #idle { position:relative; inset:auto; width:100%; height:100%; opacity:1; visibility:visible; pointer-events:auto; transform:none; }
+  .mode-paid #idle { display:grid; grid-template-columns:minmax(190px,.78fr) minmax(300px,1.24fr) minmax(180px,.78fr); gap:clamp(12px,1.8vw,28px); align-items:center; }
+  .mode-paid .idle-left { display:contents; }
   .mode-paid #idle h1 { display:none; }
-  .mode-paid #paid.show { position:relative; inset:auto; flex:0 0 auto; width:100%; min-height:clamp(270px,38vh,390px); padding:clamp(16px,2.2vh,24px); border:1px solid rgba(110,231,183,.2); border-left:3px solid var(--green); border-radius:22px; background:radial-gradient(ellipse at 50% 18%,rgba(52,211,153,.14),transparent 54%),linear-gradient(145deg,rgba(10,30,37,.92),rgba(7,12,27,.96)); box-shadow:inset 0 1px rgba(255,255,255,.06),0 14px 38px rgba(0,0,0,.18); opacity:1; visibility:visible; pointer-events:auto; transform:none; }
+  .mode-paid #merchantEyebrow { grid-column:1/-1; margin-bottom:-1vh; }
+  .mode-paid .paycard { grid-column:1; width:100%; }
+  .mode-paid #paid.show { position:relative; inset:auto; grid-column:2; grid-row:2; flex:0 0 auto; width:100%; min-height:clamp(300px,42vh,430px); padding:clamp(20px,3vh,34px); border:1px solid rgba(15,23,42,.1); border-left:5px solid var(--green); border-radius:4px 18px 18px 4px; background:linear-gradient(90deg,rgba(15,23,42,.025) 1px,transparent 1px) 0 0/22px 100%,#f8f3e7; color:#0d1728; box-shadow:0 18px 44px rgba(0,0,0,.25),inset 0 1px rgba(255,255,255,.9); opacity:1; visibility:visible; pointer-events:auto; transform:none; }
+  .mode-paid #paid::before,.mode-paid #paid::after { display:none; }
+  .mode-paid #paid .kicker { color:#087a58; }
+  .mode-paid #paid .amount { color:#07172a; }
+  .mode-paid #paid .paid-label,.mode-paid #paid .paid-meta { color:#536174; }
+  .mode-paid #paid .paid-name { color:#0d1728; }
+  .mode-paid #paid .paid-thanks { color:#17664f; }
+  .mode-paid .recent { grid-column:3; grid-row:2; width:100%; }
   .mode-paid #paid::before { width:min(64%,31vh); box-shadow:0 0 0 12px rgba(52,211,153,.04),0 0 0 24px rgba(252,211,77,.025),inset 0 0 36px rgba(52,211,153,.06); }
   .mode-paid #paid::after { width:min(84%,36vh); }
   .mode-paid #paid .checkwrap { width:clamp(58px,9vh,88px); height:clamp(58px,9vh,88px); margin-bottom:clamp(8px,1.3vh,14px); }
@@ -198,11 +209,22 @@
 
   /* ── portrait / small ────────────────────────────────── */
   @media (max-width: 860px) {
+    .mode-paid #idle { grid-template-columns:minmax(0,.78fr) minmax(0,1.22fr); gap:14px; }
+    .mode-paid #merchantEyebrow { grid-column:1/-1; }
+    .mode-paid .paycard { grid-column:1; }
+    .mode-paid #paid.show { grid-column:2; grid-row:2; }
+    .mode-paid .recent { display:none; }
     #idle { grid-template-columns:1fr; gap:18px; align-content:center; }
     .recent { display:none; }
     .ledger { justify-content:center; }
   }
   @media (max-width: 600px) {
+    .mode-paid #idle { display:flex; flex-direction:column; justify-content:center; align-items:stretch; gap:clamp(12px,2vh,18px); }
+    .mode-paid .paycard { flex:none; padding:13px 16px; gap:6px; }
+    .mode-paid .payhelp { display:block; }
+    .mode-paid #paid.show { flex:none; min-height:clamp(270px,38vh,350px); padding:16px; }
+    .mode-paid #paid .checkwrap { width:clamp(52px,7.5vh,68px); height:clamp(52px,7.5vh,68px); }
+    .mode-paid #paid .amount { font-size:clamp(2rem,9vw,3.3rem); }
     .top { padding:10px 3vw; gap:8px; }
     .brand { gap:7px; }
     .brand .word { font-size:1.12rem; }
