@@ -216,17 +216,39 @@ function broadcast(event, data) {
 }
 
 function addPayment(p) {
+  const tid = p && p.transactionId != null ? String(p.transactionId) : null;
+  const idx = tid ? payments.findIndex((x) => x && String(x.transactionId) === tid) : -1;
+  let record = p;
+  if (idx >= 0) {
+    const existing = payments[idx];
+    // A failed attempt followed by a success on the same invoice (STK prompt
+    // cancelled, then the client pays the paybill by hand → C2B) must
+    // upgrade the row instead of being swallowed as a duplicate invoice id.
+    if (existing.success || !p.success) return existing;
+    record = Object.assign({}, existing, p);
+    payments.splice(idx, 1);
+    payments.push(record);
+    if (payments.length > 100) payments.splice(0, payments.length - 100);
+  } else {
+    payments.push(p);
+    if (payments.length > 100) payments.splice(0, payments.length - 100);
+  }
   if (pool) {
     pool.query(
       `INSERT INTO payments (transaction_id, payer, amount, phone, success, paid_at)
-       VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (transaction_id) DO NOTHING`,
-      [p.transactionId || null, p.payer || null, p.amount == null ? null : p.amount, p.phone || null, !!p.success, p.time || new Date().toISOString()]
+       VALUES ($1,$2,$3,$4,$5,$6)
+       ON CONFLICT (transaction_id) DO UPDATE
+         SET payer = EXCLUDED.payer,
+             amount = EXCLUDED.amount,
+             phone = EXCLUDED.phone,
+             success = EXCLUDED.success,
+             paid_at = EXCLUDED.paid_at
+       WHERE EXCLUDED.success AND NOT payments.success`,
+      [record.transactionId || null, record.payer || null, record.amount == null ? null : record.amount, record.phone || null, !!record.success, record.time || new Date().toISOString()]
     ).catch((e) => console.error('[db] payment insert failed:', e.message));
   }
-  payments.push(p);
-  if (payments.length > 100) payments.splice(0, payments.length - 100);
-  broadcast('payment', p);
-  return p;
+  broadcast('payment', record);
+  return record;
 }
 
 // Server-side watcher: the browser is not a reliable observer (tab closed,
@@ -238,7 +260,7 @@ const reportedCharges = new Set();
 
 function reportChargeSuccess(invoiceId, meta) {
   if (!invoiceId || reportedCharges.has(invoiceId)) return;
-  if (payments.some((p) => p.transactionId === invoiceId)) {
+  if (payments.some((p) => p.transactionId === invoiceId && p.success)) {
     reportedCharges.add(invoiceId);
     return;
   }
@@ -327,7 +349,7 @@ async function reconcileInvoices() {
     const id = inv.lago_id || inv.id;
     const status = String(inv.payment_status || '');
     if (!id || (status !== 'succeeded' && status !== 'paid')) continue;
-    if (reportedCharges.has(id) || payments.some((p) => p.transactionId === id)) {
+    if (reportedCharges.has(id) || payments.some((p) => p.transactionId === id && p.success)) {
       reportedCharges.add(id);
       continue;
     }
