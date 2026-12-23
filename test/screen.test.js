@@ -62,6 +62,14 @@ describe('counter screen page (public/screen.html)', () => {
     assert.doesNotMatch(html, /https?:\/\//);
   });
 
+  it('embeds the paid celebration in the counter layout', () => {
+    const idle = html.indexOf('<section id="idle"');
+    const paid = html.indexOf('<section id="paid"');
+    const recent = html.indexOf('<aside class="recent"');
+    assert.ok(idle >= 0 && paid > idle && paid < recent, 'paid card should sit inside idle before recent confirmations');
+    assert.match(html, /name === 'paid' && k === 'idle'/);
+  });
+
   it('is served at /screen', async () => {
     const res = await fetch(base + '/screen');
     assert.equal(res.status, 200);

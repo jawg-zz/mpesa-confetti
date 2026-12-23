@@ -108,6 +108,18 @@
   #paid::after { content:""; position:absolute; z-index:0; width:min(84vw,78vh); aspect-ratio:1; border-radius:50%; background:conic-gradient(from 0deg,transparent 0deg,rgba(52,211,153,.16) 34deg,rgba(252,211,77,.2) 48deg,transparent 76deg 360deg); -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 1px),#000 100%); mask:radial-gradient(farthest-side,transparent calc(100% - 1px),#000 100%); opacity:0; pointer-events:none; }
   #paid.show::before { animation:seal-arrive 1.05s cubic-bezier(.16,1,.3,1) both; }
   #paid.show::after { animation:seal-sweep 1.35s ease-out both; }
+  .mode-paid #idle { position:relative; inset:auto; width:100%; height:100%; opacity:1; visibility:visible; pointer-events:auto; transform:none; }
+  .mode-paid #idle h1 { display:none; }
+  .mode-paid #paid.show { position:relative; inset:auto; flex:0 0 auto; width:100%; min-height:clamp(270px,38vh,390px); padding:clamp(16px,2.2vh,24px); border:1px solid rgba(110,231,183,.2); border-radius:22px; background:radial-gradient(ellipse at 50% 18%,rgba(52,211,153,.14),transparent 54%),linear-gradient(145deg,rgba(10,30,37,.92),rgba(7,12,27,.96)); box-shadow:inset 0 1px rgba(255,255,255,.06),0 14px 38px rgba(0,0,0,.18); opacity:1; visibility:visible; pointer-events:auto; transform:none; }
+  .mode-paid #paid::before { width:min(64%,31vh); box-shadow:0 0 0 12px rgba(52,211,153,.04),0 0 0 24px rgba(252,211,77,.025),inset 0 0 36px rgba(52,211,153,.06); }
+  .mode-paid #paid::after { width:min(84%,36vh); }
+  .mode-paid #paid .checkwrap { width:clamp(58px,9vh,88px); height:clamp(58px,9vh,88px); margin-bottom:clamp(8px,1.3vh,14px); }
+  .mode-paid #paid .kicker { margin-bottom:1vh; }
+  .mode-paid #paid .amount { font-size:clamp(2.2rem,7vh,5.5rem); }
+  .mode-paid #paid .paid-by { margin-top:.8vh; }
+  .mode-paid #paid .paid-name { font-size:clamp(1.25rem,3.2vh,2.2rem); }
+  .mode-paid #paid .paid-meta { margin-top:1vh; font-size:clamp(.66rem,1.3vh,.86rem); }
+  .mode-paid #paid .paid-thanks { margin-top:1.4vh; font-size:clamp(.78rem,1.5vh,.98rem); }
   @keyframes seal-arrive { 0% { opacity:0; transform:scale(.72); } 45% { opacity:1; } 100% { opacity:.62; transform:scale(1); } }
   @keyframes seal-sweep { 0% { opacity:0; transform:rotate(-35deg) scale(.88); } 25% { opacity:.9; } 100% { opacity:.22; transform:rotate(105deg) scale(1); } }
   #paid > * { position:relative; z-index:1; }
@@ -236,6 +248,18 @@
         <div class="paybill" id="paybill">615395</div>
         <p class="payhelp">Check your phone for the prompt — enter your M-Pesa PIN to confirm.</p>
       </div>
+      <!-- Inline payment card: stays inside the counter page instead of taking over the stage. -->
+      <section id="paid" class="scene overlay" role="status" aria-live="assertive" aria-label="Payment confirmed">
+        <div class="checkwrap" aria-hidden="true">
+          <svg class="seal-glints" viewBox="0 0 200 200" focusable="false"><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g></svg>
+          <svg viewBox="0 0 120 120" class="check"><circle cx="60" cy="60" r="52" class="ring"/><path d="M36 62 l16 16 l32 -36" class="tick"/></svg>
+        </div>
+        <p class="kicker">Payment received</p>
+        <div class="amount" id="paidAmount">KES 0</div>
+        <p class="paid-by"><span class="paid-asante">ASANTE</span><span class="paid-name" id="paidBy">Customer</span></p>
+        <p class="paid-meta" id="paidMeta"></p>
+        <p class="paid-thanks">Thank you for choosing Spidmax.</p>
+      </section>
     </div>
     <aside class="recent" aria-label="Recent confirmations">
       <div class="recent-head"><span class="dot"></span> Recent confirmations</div>
@@ -251,19 +275,6 @@
     <div class="amount" id="pendAmount">KES 0</div>
     <p class="pend-for" id="pendFor">M-Pesa</p>
     <p class="pend-help" id="pendHelp">Check your phone and enter your M-Pesa PIN to confirm.</p>
-  </section>
-
-  <!-- paid -->
-  <section id="paid" class="scene overlay" role="status" aria-live="assertive" aria-label="Payment confirmed">
-    <div class="checkwrap" aria-hidden="true">
-      <svg class="seal-glints" viewBox="0 0 200 200" focusable="false"><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g><g class="glint"><path d="M0 -8 2 -2 8 0 2 2 0 8 -2 2 -8 0 -2 -2Z"/></g></svg>
-      <svg viewBox="0 0 120 120" class="check"><circle cx="60" cy="60" r="52" class="ring"/><path d="M36 62 l16 16 l32 -36" class="tick"/></svg>
-    </div>
-    <p class="kicker">Payment received</p>
-    <div class="amount" id="paidAmount">KES 0</div>
-    <p class="paid-by"><span class="paid-asante">ASANTE</span><span class="paid-name" id="paidBy">Customer</span></p>
-    <p class="paid-meta" id="paidMeta"></p>
-    <p class="paid-thanks">Thank you for choosing Spidmax.</p>
   </section>
 
   <!-- failed -->
@@ -419,7 +430,7 @@
   var pendingStaleTimer = null;
 
   function showScene(name) {
-    Object.keys(scenes).forEach(function (k) { scenes[k].classList.toggle('show', k === name); });
+    Object.keys(scenes).forEach(function (k) { scenes[k].classList.toggle('show', k === name || (name === 'paid' && k === 'idle')); });
     document.body.className = 'mode-' + name;
     if (name === 'paid') {
       scenes.paid.classList.remove('celebrating');
