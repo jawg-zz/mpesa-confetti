@@ -149,6 +149,10 @@
     // new Date(bad) yields "Invalid Date" (no throw), so guard explicitly.
     try { var d = new Date(iso); return isNaN(d.getTime()) ? (iso || '') : d.toLocaleString(); } catch (e) { return iso || ''; }
   }
+  function displayPayer(p) {
+    // Strip a leaked full phone from auto-generated "M-Pesa <phone>" names.
+    return String((p && p.payer) == null ? '' : p.payer).replace(/^M-Pesa\s+\+?\d{9,15}/, 'M-Pesa');
+  }
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
@@ -172,7 +176,7 @@
     var li = document.createElement('li');
     if (!p.success) li.className = 'failed';
     li.innerHTML =
-      '<div><div><strong>' + esc(p.payer) + '</strong> · <span class="amt">KES ' + fmtKES(p.amount) + '</span></div>' +
+      '<div><div><strong>' + esc(displayPayer(p)) + '</strong> · <span class="amt">KES ' + fmtKES(p.amount) + '</span></div>' +
       '<div class="sub">' + esc(p.phone || '') + ' · ' + esc(fmtTime(p.time)) + '</div></div>' +
       '<div class="sub">' + esc(p.transactionId || '') + (p.success ? '' : ' · FAILED') + '</div>';
     return li;
@@ -202,11 +206,11 @@
     void banner.offsetWidth;
     if (p.success) {
       banner.className = 'show success';
-      banner.innerHTML = '🎉 <strong>' + esc(p.payer) + '</strong> paid <strong>KES ' + fmtKES(p.amount) + '</strong>' +
+      banner.innerHTML = '🎉 <strong>' + esc(displayPayer(p)) + '</strong> paid <strong>KES ' + fmtKES(p.amount) + '</strong>' +
         '<div class="meta">' + esc(p.phone || '') + ' · ' + esc(fmtTime(p.time)) + ' · ' + esc(p.transactionId || '') + '</div>';
     } else {
       banner.className = 'show failed';
-      banner.innerHTML = '❌ Payment failed — <strong>' + esc(p.payer || 'Unknown') + '</strong>' +
+      banner.innerHTML = '❌ Payment failed — <strong>' + esc(displayPayer(p) || 'Unknown') + '</strong>' +
         (p.amount ? ' (KES ' + fmtKES(p.amount) + ')' : '') +
         '<div class="meta">' + esc(p.phone || '') + ' · ' + esc(p.transactionId || '') + '</div>';
     }

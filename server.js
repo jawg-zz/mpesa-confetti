@@ -154,7 +154,10 @@ function payerLabel(local) {
     const masked = at > 0 ? e[0] + '***' + e.slice(at) : 'Card';
     return 'Card ' + masked;
   }
-  const name = (local && local.name) || '';
+  let name = (local && local.name) || '';
+  // ensureCustomer() names M-Pesa customers "M-Pesa <full phone>". Showing
+  // that name leaks the unmasked number; fall back to the masked label.
+  if (/^M-Pesa\s+\+?\d[\d\s]*$/.test(name)) name = '';
   const masked = maskPhone(local ? local.phone : '');
   if (name) return masked ? name + ' (' + masked + ')' : name;
   return 'M-Pesa ' + masked;
