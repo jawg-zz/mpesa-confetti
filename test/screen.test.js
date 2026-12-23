@@ -49,8 +49,9 @@ describe('counter screen page (public/screen.html)', () => {
     assert.match(html, /classList\.remove\('celebrating'\)/);
     assert.match(html, /classList\.add\('celebrating'\)/);
     assert.match(html, /prefers-reduced-motion: reduce/);
+    assert.match(html, /new TWEEN\.Group\(\)/);
+    assert.match(html, /src="\/vendor\/tween\.umd\.js"/);
     assert.doesNotMatch(html, /runConfetti|particleCount|confetti\(/i);
-    assert.doesNotMatch(html, /requestAnimationFrame\(frame\)/);
   });
 
   it('loads only same-origin assets (no CDN dependencies)', () => {
@@ -64,6 +65,13 @@ describe('counter screen page (public/screen.html)', () => {
     assert.match(res.headers.get('content-type') || '', /text\/html/);
     const body = await res.text();
     assert.match(body, /Confetti · Counter Screen/);
+  });
+
+  it('serves Tween.js from the same origin', async () => {
+    const res = await fetch(base + '/vendor/tween.umd.js');
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') || '', /javascript/);
+    assert.match(await res.text(), /TWEEN/);
   });
 });
 
