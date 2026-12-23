@@ -196,7 +196,7 @@
     <aside class="recent" aria-label="Recent confirmations">
       <div class="recent-head"><span class="dot"></span> Recent confirmations</div>
       <ul id="recentList"></ul>
-      <p id="recentEmpty">No payments yet today.</p>
+      <p id="recentEmpty">No payments yet.</p>
     </aside>
   </section>
 
@@ -332,6 +332,13 @@
     return nairobi(d, { year: 'numeric', month: '2-digit', day: '2-digit' });
   }
   function isToday(iso) { return dayKey(iso) !== '' && dayKey(iso) === dayKey(new Date().toISOString()); }
+  function fmtWhen(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    var t = fmtTime(iso);
+    if (isToday(iso)) return t;
+    return nairobi(d, { day: 'numeric', month: 'short' }) + ' · ' + t;
+  }
   function shortRef(ref) {
     var s = String(ref == null ? '' : ref);
     return s.length > 12 ? s.slice(0, 8) + '…' + s.slice(-3) : s;
@@ -390,13 +397,12 @@
       var li = document.createElement('li');
       li.innerHTML =
         '<div class="who"><span class="name">' + esc(displayPayer(p) || 'Customer') + '</span>' +
-        '<span class="sub">' + esc(fmtTime(p.time)) + ' · ' + esc(shortRef(p.transactionId)) + '</span></div>' +
+        '<span class="sub">' + esc(fmtWhen(p.time)) + ' · ' + esc(shortRef(p.transactionId)) + '</span></div>' +
         '<span class="amt">KES ' + esc(fmtKES(p.amount)) + '</span>';
       recentList.appendChild(li);
     });
   }
   function addRecent(p) {
-    if (!isToday(p.time)) return;
     var id = String(p.transactionId || (p.payer + '|' + p.time));
     for (var i = 0; i < recent.length; i++) {
       if (String(recent[i].transactionId || (recent[i].payer + '|' + recent[i].time)) === id) return;
@@ -414,7 +420,7 @@
         var list = [], ids = {};
         for (var i = 0; i < arr.length; i++) {
           var p = arr[i];
-          if (!p || !p.success || !isToday(p.time)) continue;
+          if (!p || !p.success) continue;
           var id = String(p.transactionId || p.time);
           if (ids[id]) continue;
           ids[id] = 1;

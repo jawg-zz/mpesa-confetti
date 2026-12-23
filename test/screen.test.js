@@ -32,10 +32,11 @@ describe('counter screen page (public/screen.html)', () => {
     assert.match(html, /MERCHANT LEDGER/);
   });
 
-  it('keeps receipt refs short and recents scoped to today', () => {
+  it('keeps receipt refs short and dates older recents', () => {
     assert.match(html, /meta\.push\('Ref ' \+ shortRef\(p\.transactionId\)\)/);
     assert.match(html, /function isToday\(iso\)/);
-    assert.match(html, /!p\.success \|\| !isToday\(p\.time\)/);
+    assert.match(html, /function fmtWhen\(iso\)/);
+    assert.match(html, /isToday\(iso\)\) return t/);
     assert.match(html, /pendingStaleTimer = setTimeout/);
   });
 
