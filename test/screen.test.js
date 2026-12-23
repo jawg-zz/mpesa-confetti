@@ -40,16 +40,17 @@ describe('counter screen page (public/screen.html)', () => {
     assert.match(html, /pendingStaleTimer = setTimeout/);
   });
 
-  it('uses a personalized Asante reveal and bounded star volleys', () => {
+  it('uses a personalized payment seal without a confetti splash', () => {
     assert.match(html, /class="paid-asante">ASANTE<\/span>/);
     assert.match(html, /function celebrationName\(p\)/);
-    assert.match(html, /shapes: \['star', 'circle'\]/);
-    assert.match(html, /\[180, 560, 940, 1320\]/);
+    assert.match(html, /@keyframes seal-arrive/);
+    assert.match(html, /@keyframes seal-sweep/);
+    assert.doesNotMatch(html, /runConfetti|particleCount|confetti\(/i);
     assert.doesNotMatch(html, /requestAnimationFrame\(frame\)/);
   });
 
   it('loads only same-origin assets (no CDN dependencies)', () => {
-    assert.match(html, /src="\/vendor\/confetti\.browser\.min\.js"/);
+    assert.doesNotMatch(html, /<script[^>]+confetti/i);
     assert.doesNotMatch(html, /https?:\/\//);
   });
 

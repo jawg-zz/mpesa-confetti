@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#070c1b">
 <title>Confetti · Counter Screen</title>
-<script src="/vendor/confetti.browser.min.js"></script>
 <style>
   :root {
     --bg:#070c1b; --cream:#f8f3e7; --muted:#93a4c7; --line:rgba(255,255,255,.12);
@@ -93,10 +92,13 @@
   /* ── overlays (pending / paid / failed) ──────────────── */
   .overlay { display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:0 2vw; }
   #pending { background:radial-gradient(circle at 50% 46%, rgba(251,191,36,.16), transparent 64%); }
-  #paid    { background:linear-gradient(155deg, rgba(6,33,27,.72), rgba(7,12,27,.82) 68%); isolation:isolate; overflow:hidden; }
-  #paid::before { content:""; position:absolute; z-index:0; width:min(72vw,68vh); aspect-ratio:1; border:1px solid rgba(252,211,77,.22); border-radius:50%; box-shadow:0 0 0 18px rgba(52,211,153,.035), 0 0 0 44px rgba(252,211,77,.025); opacity:0; transform:scale(.7); pointer-events:none; }
-  #paid.show::before { animation:asante-halo 1.15s cubic-bezier(.16,1,.3,1) both; }
-  @keyframes asante-halo { 0% { opacity:0; transform:scale(.7); } 42% { opacity:1; } 100% { opacity:.55; transform:scale(1); } }
+  #paid { background:radial-gradient(ellipse at 50% 42%,rgba(52,211,153,.12),transparent 45%),linear-gradient(155deg,rgba(6,33,27,.76),rgba(7,12,27,.84) 68%); isolation:isolate; overflow:hidden; }
+  #paid::before { content:""; position:absolute; z-index:0; width:min(72vw,68vh); aspect-ratio:1; border:1px solid rgba(252,211,77,.28); border-radius:50%; box-shadow:0 0 0 14px rgba(52,211,153,.04),0 0 0 32px rgba(252,211,77,.025),inset 0 0 48px rgba(52,211,153,.06); opacity:0; transform:scale(.72); pointer-events:none; }
+  #paid::after { content:""; position:absolute; z-index:0; width:min(84vw,78vh); aspect-ratio:1; border-radius:50%; background:conic-gradient(from 0deg,transparent 0deg,rgba(52,211,153,.16) 34deg,rgba(252,211,77,.2) 48deg,transparent 76deg 360deg); -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 1px),#000 100%); mask:radial-gradient(farthest-side,transparent calc(100% - 1px),#000 100%); opacity:0; pointer-events:none; }
+  #paid.show::before { animation:seal-arrive 1.05s cubic-bezier(.16,1,.3,1) both; }
+  #paid.show::after { animation:seal-sweep 1.35s ease-out both; }
+  @keyframes seal-arrive { 0% { opacity:0; transform:scale(.72); } 45% { opacity:1; } 100% { opacity:.62; transform:scale(1); } }
+  @keyframes seal-sweep { 0% { opacity:0; transform:rotate(-35deg) scale(.88); } 25% { opacity:.9; } 100% { opacity:.22; transform:rotate(105deg) scale(1); } }
   #paid > * { position:relative; z-index:1; }
   #failed  { background:radial-gradient(circle at 50% 46%, rgba(251,113,133,.16), transparent 64%); }
   .kicker { margin:0 0 1.4vh; text-transform:uppercase; letter-spacing:.3em; font-weight:700; font-size:clamp(.66rem,1.5vh,.86rem); color:var(--muted); }
@@ -178,7 +180,7 @@
     .payhelp { display:none; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .blob, .pulse span, .ledger-label .live-dot, #recentList li, #paid::before, #paid.show .checkwrap, #paid.show .amount, #paid.show .paid-by, #failed.show .xwrap { animation:none !important; }
+    .blob, .pulse span, .ledger-label .live-dot, #recentList li, #paid::before, #paid::after, #paid.show .checkwrap, #paid.show .amount, #paid.show .paid-by, #failed.show .xwrap { animation:none !important; }
     .scene { transition:none; }
   }
 </style>
@@ -394,27 +396,10 @@
   function showScene(name) {
     Object.keys(scenes).forEach(function (k) { scenes[k].classList.toggle('show', k === name); });
     document.body.className = 'mode-' + name;
-    if (name === 'paid') { runConfetti(); playChime(); }
+    if (name === 'paid') { playChime(); }
   }
   function returnToBase() {
     showScene(currentPending ? 'pending' : 'idle');
-  }
-
-  // ── confetti ───────────────────────────────────────────
-  function runConfetti() {
-    if (typeof confetti !== 'function') return;
-    var opts = { zIndex: 2, disableForReducedMotion: true };
-    // One hero burst plus four deliberate side-cannon accents. Avoid the old
-    // per-frame loop, which spawned hundreds of concurrent animations and
-    // stuttered on counter TVs/tablets.
-    var palette = ['#fcd34d', '#34d399', '#f8f3e7', '#a7f3d0', '#fbbf24'];
-    confetti(Object.assign({ particleCount: 32, spread: 92, origin: { x: 0.5, y: 0.74 }, startVelocity: 32, gravity: 0.86, ticks: 128, scalar: 0.9, shapes: ['star', 'circle'], colors: palette, useWorker: true }, opts));
-    [180, 560, 940, 1320].forEach(function (delay, i) {
-      setTimeout(function () {
-        var left = i % 2 === 0;
-        confetti(Object.assign({ particleCount: 8, angle: left ? 62 : 118, spread: 48, origin: { x: left ? 0.04 : 0.96, y: 0.82 }, startVelocity: 27, gravity: 0.9, ticks: 108, scalar: 0.86, shapes: ['star', 'circle'], colors: palette, useWorker: true }, opts));
-      }, delay);
-    });
   }
 
   // ── recent list ────────────────────────────────────────
