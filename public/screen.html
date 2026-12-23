@@ -65,6 +65,7 @@
     border:1px solid var(--line); display:flex; flex-direction:column; gap:8px;
   }
   .paycard-head { display:flex; justify-content:space-between; align-items:center; gap:10px; color:var(--muted); text-transform:uppercase; font-size:.7rem; letter-spacing:.2em; font-weight:700; }
+  .paycard-head .pw { display:inline-flex; align-items:center; gap:8px; }
   .mpesa { background:rgba(52,211,153,.16); color:var(--mint); border:1px solid rgba(52,211,153,.35); border-radius:999px; padding:4px 9px; letter-spacing:.14em; }
   .paybill { font-size:clamp(2rem, min(7.4vh, 5.4vw), 4.6rem); font-weight:800; letter-spacing:.025em; line-height:1; font-variant-numeric:tabular-nums; }
   .payhelp { margin:0; color:#cbd5e1; font-size:clamp(.85rem,1.9vh,1.12rem); }
@@ -184,7 +185,7 @@
       <p class="eyebrow" id="merchantEyebrow">SPIDMAX · PAYMENTS</p>
       <h1><span class="l1">Pay.</span><span class="l2">Confirm.</span><span class="l3">Celebrate.</span></h1>
       <div class="paycard">
-        <div class="paycard-head"><span>Pay with</span><span class="mpesa">M-Pesa</span><span>Paybill</span></div>
+        <div class="paycard-head"><span class="pw">Pay with <span class="mpesa">M-Pesa</span></span><span>Paybill</span></div>
         <div class="paybill" id="paybill">615395</div>
         <p class="payhelp">Check your phone for the prompt — enter your M-Pesa PIN to confirm.</p>
       </div>
@@ -192,7 +193,7 @@
     <aside class="recent" aria-label="Recent confirmations">
       <div class="recent-head"><span class="dot"></span> Recent confirmations</div>
       <ul id="recentList"></ul>
-      <p id="recentEmpty">No payments yet today.</p>
+      <p id="recentEmpty">No payments yet.</p>
     </aside>
   </section>
 
