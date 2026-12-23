@@ -46,6 +46,9 @@ describe('counter screen page (public/screen.html)', () => {
     assert.match(html, /@keyframes seal-arrive/);
     assert.match(html, /@keyframes seal-sweep/);
     assert.match(html, /@keyframes ring-glow/);
+    assert.match(html, /@keyframes scan-sweep/);
+    assert.match(html, /@keyframes hud-rise/);
+    assert.match(html, /animation:crest-turn/);
     assert.match(html, /classList\.remove\('celebrating'\)/);
     assert.match(html, /classList\.add\('celebrating'\)/);
     assert.match(html, /prefers-reduced-motion: reduce/);
