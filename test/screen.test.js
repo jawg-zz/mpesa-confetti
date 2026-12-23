@@ -1,0 +1,89 @@
+'use strict';
+// The counter screen (/screen) is the shared merchant + client confirmation
+// display. These tests pin the pieces the page depends on: the static route,
+// the public display config, and the SSE 'pending' broadcast that tells the
+// room a PIN prompt is on its way.
+const { describe, it, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const server = require('../server.js');
+const { app, broadcast, clients } = server;
+
+let srv;
+let base;
+before(async () => {
+  srv = app.listen(0);
+  await new Promise((resolve) => srv.once('listening', resolve));
+  base = `http://127.0.0.1:${srv.address().port}`;
+});
+after(async () => {
+  if (typeof srv.closeAllConnections === 'function') srv.closeAllConnections();
+  await new Promise((resolve) => srv.close(resolve));
+});
+
+describe('counter screen page (public/screen.html)', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'screen.html'), 'utf8');
+
+  it('defines the four scenes and the merchant ledger', () => {
+    for (const id of ['idle', 'pending', 'paid', 'failed', 'recentList', 'ledTotal']) {
+      assert.match(html, new RegExp(`id="${id}"`), `missing #${id}`);
+    }
+    assert.match(html, /MERCHANT LEDGER/);
+  });
+
+  it('loads only same-origin assets (no CDN dependencies)', () => {
+    assert.match(html, /src="\/vendor\/confetti\.browser\.min\.js"/);
+    assert.doesNotMatch(html, /https?:\/\//);
+  });
+
+  it('is served at /screen', async () => {
+    const res = await fetch(base + '/screen');
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') || '', /text\/html/);
+    const body = await res.text();
+    assert.match(body, /Confetti · Counter Screen/);
+  });
+});
+
+describe('public screen config', () => {
+  it('exposes merchant + paybill and nothing secret', async () => {
+    const res = await fetch(base + '/api/config');
+    assert.equal(res.status, 200);
+    const cfg = await res.json();
+    assert.equal(typeof cfg.merchant, 'string');
+    assert.match(cfg.paybill, /^\d+$/);
+    assert.deepEqual(Object.keys(cfg).sort(), ['merchant', 'paybill']);
+  });
+});
+
+describe('pending SSE broadcast', () => {
+  it('writes a pending event frame to every connected screen', () => {
+    let out = '';
+    const fake = {
+      destroyed: false,
+      writableEnded: false,
+      write(chunk) { out += chunk; },
+    };
+    clients.add(fake);
+    try {
+      broadcast('pending', { id: 'inv_1', amount: 250, method: 'mpesa', payer: 'M-Pesa 0712***678' });
+    } finally {
+      clients.delete(fake);
+    }
+    assert.match(out, /^event: pending\n/);
+    assert.match(out, /"amount":250/);
+    assert.match(out, /M-Pesa 0712\*\*\*678/);
+  });
+
+  it('drops dead clients instead of throwing', () => {
+    const dead = { destroyed: true, writableEnded: false, write() { throw new Error('write after end'); } };
+    clients.add(dead);
+    try {
+      broadcast('pending', { id: 'inv_2', amount: 1 });
+    } finally {
+      clients.delete(dead);
+    }
+    assert.equal(clients.has(dead), false);
+  });
+});

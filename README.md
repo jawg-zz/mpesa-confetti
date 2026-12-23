@@ -2,6 +2,27 @@
 Merchant dashboard that visualizes M-Pesa payments: confetti explosion per payment, payer name, amount, time, transaction ID. Live feed via SSE + Daraja-compatible webhook.
 
 
+## Counter screen (`/screen`)
+
+A dedicated full-screen confirmation display made to sit on a till monitor or
+tablet, facing **both** the merchant and the client.
+
+- **Idle** — brand, the M-Pesa paybill, and the latest confirmed payments.
+- **Waiting** — after a charge starts, shows the amount and masked phone while
+  the PIN prompt is out (`pending` SSE event) so the client knows to check
+  their phone.
+- **Confirmed** — full-screen takeover: huge amount, payer, receipt reference,
+  animated tick, confetti and a chime. Payments are queued, so a burst gets
+  one celebration each.
+- **Not completed** — a calm "no money was taken" card.
+- **Merchant ledger** — always-visible footer with today's count, total and
+  last confirmed time.
+
+Open it from the dashboard's **Counter screen** button, or directly at
+`/screen`. Press **F** for fullscreen, **S** to toggle sound (the first tap
+anywhere also unlocks browser audio). `GET /api/config` supplies `MERCHANT_NAME`
+(default `Spidmax`) and `MPESA_SHORTCODE` for display; no secrets are exposed.
+
 ## Lago gateway mode (default when configured)
 
 The dashboard can charge through the Lago + M-Pesa gateway instead of talking to

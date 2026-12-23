@@ -197,6 +197,24 @@ function parseTransactionDate(v) {
   return new Date(ms).toISOString();
 }
 
+function broadcast(event, data) {
+  const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  // Dead clients must be dropped here: a 'close' event can race a broadcast,
+  // and an async socket error after res.write would otherwise throw
+  // unhandled (ERR_UNHANDLED_ERROR) and leak the entry forever.
+  for (const client of [...clients]) {
+    if (client.destroyed || client.writableEnded) {
+      clients.delete(client);
+      continue;
+    }
+    try {
+      client.write(frame);
+    } catch (e) {
+      clients.delete(client);
+    }
+  }
+}
+
 function addPayment(p) {
   if (pool) {
     pool.query(
@@ -207,21 +225,7 @@ function addPayment(p) {
   }
   payments.push(p);
   if (payments.length > 100) payments.splice(0, payments.length - 100);
-  const data = JSON.stringify(p);
-  // Dead clients must be dropped here: a 'close' event can race a broadcast,
-  // and an async socket error after res.write would otherwise throw
-  // unhandled (ERR_UNHANDLED_ERROR) and leak the entry forever.
-  for (const client of [...clients]) {
-    if (client.destroyed || client.writableEnded) {
-      clients.delete(client);
-      continue;
-    }
-    try {
-      client.write(`event: payment\ndata: ${data}\n\n`);
-    } catch (e) {
-      clients.delete(client);
-    }
-  }
+  broadcast('payment', p);
   return p;
 }
 
@@ -340,8 +344,9 @@ async function reconcileInvoices() {
   return added;
 }
 const RECONCILE_MS = Math.max(30000, Number(process.env.CONFETTI_RECONCILE_MS || 300000));
-setInterval(() => { reconcileInvoices().catch(() => {}); }, RECONCILE_MS);
-setTimeout(() => { reconcileInvoices().catch(() => {}); }, 30000);
+// Background timers must not hold the event loop open (tests, CLI requires).
+setInterval(() => { reconcileInvoices().catch(() => {}); }, RECONCILE_MS).unref();
+setTimeout(() => { reconcileInvoices().catch(() => {}); }, 30000).unref();
 
 // Claims events with FOR UPDATE SKIP LOCKED so multiple replicas are safe, and
 // marks processed only after the handler ran.
@@ -380,7 +385,7 @@ async function processGatewayEvents() {
     client.release();
   }
 }
-setInterval(() => { processGatewayEvents().catch(() => {}); }, 1000);
+setInterval(() => { processGatewayEvents().catch(() => {}); }, 1000).unref();
 
 // Operator-only: clear the demo payment feed. Requires the bearer token from
 // CONFETTI_ADMIN_TOKEN; refuses everything when the token is unset.
@@ -504,6 +509,18 @@ app.get('/api/stats', (req, res) => {
   res.json({ count: ok.length, sum, biggest, failed });
 });
 
+// Public, non-secret display settings for the counter screen.
+app.get('/api/config', (req, res) => {
+  res.json({
+    merchant: process.env.MERCHANT_NAME || 'Spidmax',
+    paybill: process.env.MPESA_SHORTCODE || '615395',
+  });
+});
+
+app.get('/screen', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'screen.html'));
+});
+
 app.get('/api/payments', (req, res) => {
   const rawLimit = req.query.limit;
   // Strict Number(): parseInt('20abc') silently returned 20 and there was no
@@ -623,6 +640,13 @@ app.post('/api/pay', async (req, res) => {
       const chargeMeta = { method, phone, email, amount, createdAt: Date.now() };
       pendingGatewayCharges.set(invoice.lago_id, chargeMeta);
       scheduleChargeWatch(invoice.lago_id, chargeMeta);
+      broadcast('pending', {
+        id: invoice.lago_id,
+        amount,
+        method,
+        payer: payerLabel({ method, phone, email }),
+        time: new Date().toISOString(),
+      });
       return res.json({
         checkoutRequestID: invoice.lago_id,
         method,
@@ -699,6 +723,13 @@ app.post('/api/pay', async (req, res) => {
     const p = darajaErrorPayload(body, resp);
     return res.status(502).json(p);
   }
+  broadcast('pending', {
+    id: body.CheckoutRequestID,
+    amount,
+    method: 'mpesa',
+    payer: payerLabel({ method: 'mpesa', phone }),
+    time: new Date().toISOString(),
+  });
   return res.json({ checkoutRequestID: body.CheckoutRequestID, customerMessage: body.CustomerMessage });
 });
 
@@ -858,4 +889,4 @@ if (require.main === module || !module.parent) {
   });
 }
 
-module.exports = { app, normalizePhone, buildStkPassword, stampNow, darajaBaseUrl, getAccessToken, maskPhone, parseTransactionDate, isToday, addPayment, clients, _tokenCache };
+module.exports = { app, normalizePhone, buildStkPassword, stampNow, darajaBaseUrl, getAccessToken, maskPhone, parseTransactionDate, isToday, addPayment, broadcast, clients, _tokenCache };

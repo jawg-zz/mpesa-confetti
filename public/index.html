@@ -13,6 +13,8 @@
   header h1 { font-size:1.25rem; margin:0; flex:1; min-width:200px; }
   #soundToggle { cursor:pointer; border:1px solid #334155; background:#1e293b; color:#fff; border-radius:8px; padding:8px 12px; font-size:1rem; }
   #soundToggle:hover { background:#334155; }
+  .counterLink { text-decoration:none; border:1px solid #334155; background:#1e293b; color:#fff; border-radius:8px; padding:8px 12px; font-size:.9rem; font-weight:600; }
+  .counterLink:hover { background:#334155; }
   #conn { display:flex; align-items:center; gap:6px; font-size:.85rem; color:#cbd5e1; }
   #connDot { width:10px; height:10px; border-radius:50%; background:#f59e0b; display:inline-block; }
   #connDot.live { background:#22c55e; }
@@ -59,6 +61,7 @@
 <body>
 <header>
   <h1>🎉 M-Pesa Confetti — Live Payments</h1>
+  <a class="counterLink" href="/screen" target="_blank" rel="noopener" title="Open the dedicated counter confirmation screen">Counter screen</a>
   <button id="soundToggle" aria-pressed="true" title="Toggle sound">🔊 Sound on</button>
   <span id="conn"><span id="connDot"></span><span id="connText">Connecting…</span></span>
 </header>
