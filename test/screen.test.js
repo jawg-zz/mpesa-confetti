@@ -32,6 +32,13 @@ describe('counter screen page (public/screen.html)', () => {
     assert.match(html, /MERCHANT LEDGER/);
   });
 
+  it('keeps receipt refs short and recents scoped to today', () => {
+    assert.match(html, /meta\.push\('Ref ' \+ shortRef\(p\.transactionId\)\)/);
+    assert.match(html, /function isToday\(iso\)/);
+    assert.match(html, /!p\.success \|\| !isToday\(p\.time\)/);
+    assert.match(html, /pendingStaleTimer = setTimeout/);
+  });
+
   it('loads only same-origin assets (no CDN dependencies)', () => {
     assert.match(html, /src="\/vendor\/confetti\.browser\.min\.js"/);
     assert.doesNotMatch(html, /https?:\/\//);

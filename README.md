@@ -7,10 +7,10 @@ Merchant dashboard that visualizes M-Pesa payments: confetti explosion per payme
 A dedicated full-screen confirmation display made to sit on a till monitor or
 tablet, facing **both** the merchant and the client.
 
-- **Idle** — brand, the M-Pesa paybill, and the latest confirmed payments.
+- **Idle** — brand, the M-Pesa paybill, and today's latest confirmed payments.
 - **Waiting** — after a charge starts, shows the amount and masked phone while
   the PIN prompt is out (`pending` SSE event) so the client knows to check
-  their phone.
+  their phone. After 60 seconds it switches to a softer "still waiting" hint.
 - **Confirmed** — full-screen takeover: huge amount, payer, receipt reference,
   animated tick, confetti and a chime. Payments are queued, so a burst gets
   one celebration each.

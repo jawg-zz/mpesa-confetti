@@ -111,6 +111,9 @@
   #pending.show .pulse span:nth-child(3) { animation-delay:1.4s; }
   @keyframes ping { 0% { transform:scale(1); opacity:.75; } 100% { transform:scale(2.1); opacity:0; } }
 
+  #pending.stale .pulse span { animation:none !important; opacity:.18; }
+  #pending.stale .pulse .phone { opacity:.7; }
+  #pending.stale .pend-help { color:#fde68a; }
   .pend-for { margin:1.2vh 0 0; font-weight:700; font-size:clamp(1rem,2.6vh,1.6rem); color:var(--cream); }
   .pend-help { margin:.7vh 0 0; color:#cbd5e1; max-width:58ch; font-size:clamp(.88rem,2vh,1.18rem); }
 
@@ -193,7 +196,7 @@
     <aside class="recent" aria-label="Recent confirmations">
       <div class="recent-head"><span class="dot"></span> Recent confirmations</div>
       <ul id="recentList"></ul>
-      <p id="recentEmpty">No payments yet.</p>
+      <p id="recentEmpty">No payments yet today.</p>
     </aside>
   </section>
 
@@ -323,6 +326,12 @@
     if (isNaN(d.getTime())) return '';
     return nairobi(d, { hour: '2-digit', minute: '2-digit', hour12: false });
   }
+  function dayKey(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return nairobi(d, { year: 'numeric', month: '2-digit', day: '2-digit' });
+  }
+  function isToday(iso) { return dayKey(iso) !== '' && dayKey(iso) === dayKey(new Date().toISOString()); }
   function shortRef(ref) {
     var s = String(ref == null ? '' : ref);
     return s.length > 12 ? s.slice(0, 8) + '…' + s.slice(-3) : s;
@@ -344,6 +353,7 @@
   var showTimer = null;
   var currentPending = null;
   var pendingTimer = null;
+  var pendingStaleTimer = null;
 
   function showScene(name) {
     Object.keys(scenes).forEach(function (k) { scenes[k].classList.toggle('show', k === name); });
@@ -382,6 +392,7 @@
     });
   }
   function addRecent(p) {
+    if (!isToday(p.time)) return;
     var id = String(p.transactionId || (p.payer + '|' + p.time));
     for (var i = 0; i < recent.length; i++) {
       if (String(recent[i].transactionId || (recent[i].payer + '|' + recent[i].time)) === id) return;
@@ -399,7 +410,7 @@
         var list = [], ids = {};
         for (var i = 0; i < arr.length; i++) {
           var p = arr[i];
-          if (!p || !p.success) continue;
+          if (!p || !p.success || !isToday(p.time)) continue;
           var id = String(p.transactionId || p.time);
           if (ids[id]) continue;
           ids[id] = 1;
@@ -431,7 +442,7 @@
     $('paidBy').textContent = p.payer || 'Customer';
     var meta = [];
     if (p.phone) meta.push(p.phone);
-    if (p.transactionId) meta.push('Ref ' + p.transactionId);
+    if (p.transactionId) meta.push('Ref ' + shortRef(p.transactionId));
     if (p.time) meta.push(fmtTime(p.time) + ' EAT');
     $('paidMeta').textContent = meta.join(' · ');
     showScene('paid');
@@ -478,13 +489,27 @@
       ? 'Complete the card checkout in the browser window to confirm.'
       : 'Check your phone and enter your M-Pesa PIN to confirm.';
     clearTimeout(pendingTimer);
-    pendingTimer = setTimeout(function () { currentPending = null; if (!showing) returnToBase(); }, 120000);
+    clearTimeout(pendingStaleTimer);
+    scenes.pending.classList.remove('stale');
+    pendingStaleTimer = setTimeout(function () {
+      if (!currentPending) return;
+      scenes.pending.classList.add('stale');
+      $('pendHelp').textContent = "Still waiting? If the prompt didn't arrive, ask the cashier to try again.";
+    }, 60000);
+    pendingTimer = setTimeout(function () {
+      currentPending = null;
+      clearTimeout(pendingStaleTimer);
+      scenes.pending.classList.remove('stale');
+      if (!showing) returnToBase();
+    }, 120000);
     if (!showing) showScene('pending');
   }
   function clearPending() {
     if (!currentPending) return;
     currentPending = null;
     clearTimeout(pendingTimer);
+    clearTimeout(pendingStaleTimer);
+    scenes.pending.classList.remove('stale');
     if (!showing) returnToBase();
   }
 
