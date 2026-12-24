@@ -1,0 +1,22 @@
+{
+  "name": "confetti-v2",
+  "private": true,
+  "version": "2.0.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace @confetti/contracts && npm run build --workspace @confetti/api && npm run build --workspace @confetti/web",
+    "build:api": "npm run build --workspace @confetti/api",
+    "build:web": "npm run build --workspace @confetti/web",
+    "test": "npm run test --workspace @confetti/contracts && npm run test --workspace @confetti/api",
+    "db:rehearse": "tsx scripts/rehearse-migration.ts",
+    "start:api": "npm run start:dev --workspace @confetti/api",
+    "dev:web": "npm run dev --workspace @confetti/web",
+    "smoke": "node scripts/smoke.mjs"
+  }
+}
