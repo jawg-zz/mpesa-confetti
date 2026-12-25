@@ -11,6 +11,10 @@ services:
       CONFETTI_V2_ADMIN_TOKEN: ${CONFETTI_V2_ADMIN_TOKEN:?Set a staging-only admin bearer token in the environment}
     expose:
       - "4101"
+    networks:
+      default:
+        aliases:
+          - confetti-v2-staging-api
     init: true
     restart: unless-stopped
 
