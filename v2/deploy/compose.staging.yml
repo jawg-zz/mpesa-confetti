@@ -1,10 +1,31 @@
 services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: confetti_v2_staging
+      POSTGRES_USER: confetti_v2_staging
+      POSTGRES_PASSWORD: ${CONFETTI_V2_DB_PASSWORD:?Set a unique staging-only database password}
+    volumes:
+      - confetti-v2-staging-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U confetti_v2_staging -d confetti_v2_staging"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
   api:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.api
+    depends_on:
+      db:
+        condition: service_healthy
     environment:
       NODE_ENV: staging
+      DATABASE_URL: postgres://confetti_v2_staging:${CONFETTI_V2_DB_PASSWORD}@db:5432/confetti_v2_staging
+      CONFETTI_V2_STORAGE: postgres
+      CONFETTI_V2_SANDBOX_SIMULATOR: "true"
       PORT: "4101"
       CONFETTI_BIND_HOST: 0.0.0.0
       CONFETTI_ALLOW_EXTERNAL_BIND: "true"
@@ -29,3 +50,6 @@ services:
       - "${CONFETTI_V2_WEB_PORT:-8080}:80"
     init: true
     restart: unless-stopped
+
+volumes:
+  confetti-v2-staging-db:

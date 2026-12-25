@@ -4,6 +4,7 @@ import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { readFile } from 'node:fs/promises';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const token = 'v2-local-smoke-fixture-token';
@@ -54,7 +55,7 @@ try {
   const apiBase = `http://127.0.0.1:${apiPort}/api`;
   const webBase = `http://127.0.0.1:${webPort}`;
   api = launch(process.execPath, ['apps/api/dist/main.js'], {
-    NODE_ENV: 'development', CONFETTI_BIND_HOST: '127.0.0.1', PORT: String(apiPort), CONFETTI_V2_ADMIN_TOKEN: token,
+    NODE_ENV: 'development', CONFETTI_BIND_HOST: '127.0.0.1', PORT: String(apiPort), CONFETTI_V2_ADMIN_TOKEN: token, CONFETTI_V2_STORAGE: 'memory', CONFETTI_V2_SANDBOX_SIMULATOR: 'true',
   });
   web = launch(process.execPath, ['../../node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'], {}, path.join(root, 'apps/web'));
 
@@ -77,10 +78,29 @@ try {
   assert.equal(draft.amountMinor, 500);
   assert.equal(draft.method, 'mpesa');
   assert.equal(draft.payerLabel, null);
+  const beforeAuth = await fetch(`${apiBase}/payments/${draft.id}/sandbox-result`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'succeeded' }),
+  });
+  assert.equal(beforeAuth.status, 401, 'simulator must require admin bearer');
+  const fail = await fetch(`${apiBase}/payments/${draft.id}/sandbox-result`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ status: 'failed' }),
+  });
+  assert.equal(fail.status, 201);
+  assert.equal((await fail.json()).status, 'failed');
+  const succeed = await fetch(`${apiBase}/payments/${draft.id}/sandbox-result`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ status: 'succeeded' }),
+  });
+  assert.equal((await succeed.json()).status, 'succeeded', 'failed sandbox outcome can later be corrected');
+  const regress = await fetch(`${apiBase}/payments/${draft.id}/sandbox-result`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ status: 'failed' }),
+  });
+  assert.equal(regress.status, 409, 'succeeded payment cannot regress');
 
   const list = await (await fetch(`${apiBase}/payments`)).json();
   assert.equal(list.length, 1, 'only local in-memory draft should be listed');
   assert.equal(list[0].id, draft.id);
+  assert.equal(list[0].status, 'succeeded', 'terminal state is visible on subsequent read');
+  assert.equal((await (await fetch(`${apiBase}/payments/${draft.id}`)).json()).status, 'succeeded');
 
   const denied = await fetch(`${apiBase}/admin/status`);
   assert.equal(denied.status, 401, 'admin route must deny missing bearer');
@@ -99,7 +119,10 @@ try {
   assert.equal(bundleResponse.status, 200, 'built frontend JavaScript bundle should load');
   assert.match(bundleResponse.headers.get('content-type') ?? '', /javascript/);
 
-  console.log('Smoke check passed: local API boot, health, payment validation/draft, admin auth, built frontend HTML and JS bundle.');
+  const apiSource = await readFile(path.join(root, 'apps/api/src/module.ts'), 'utf8');
+  assert.doesNotMatch(apiSource, /fetch\s*\(|axios|mpesa\.com|paystack|lago\.io/i, 'API has no payment-provider network client/integration');
+  assert.match(apiSource, /CONFETTI_V2_SANDBOX_SIMULATOR/, 'simulator is explicit opt-in only');
+  console.log('Smoke check passed: API boot, explicit memory test adapter, durable repository contract, pending→failed→succeeded sandbox lifecycle, auth boundaries, no provider network integration, and built frontend.');
 } catch (error) {
   console.error(error);
   if (api?.output) console.error('API output:\n' + api.output);

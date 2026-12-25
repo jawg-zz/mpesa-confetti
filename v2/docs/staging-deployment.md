@@ -1,14 +1,14 @@
 # Confetti v2 staging containers
 
-This is an isolated staging recipe for the `v2/` workspace. It does not modify the root legacy Dockerfile or legacy application. It builds two images: a multi-stage Node/NestJS API image and a Vite-built static frontend served by Nginx. Nginx proxies same-origin `/api/*` requests to the API on the private Compose network; only the frontend publishes a host port.
+This is an isolated staging recipe for the `v2/` workspace. It does not modify the root legacy Dockerfile or legacy application. It builds a NestJS API image and a Vite-built static frontend served by Nginx. Nginx proxies same-origin `/api/*` requests to the API on the private Compose network; only the frontend publishes a host port.
 
 ## Requirements and configuration
 
 - Docker Engine with the Compose v2 plugin.
-- A staging-only admin bearer value supplied as `CONFETTI_V2_ADMIN_TOKEN`. Compose refuses to start without it. Keep this value out of source control and do not reuse a production credential. For local staging, copy `deploy/.env.example` to `deploy/.env` and replace the placeholder with a long random value; `.env` is ignored by the v2 Docker build context.
+- Staging-only `CONFETTI_V2_ADMIN_TOKEN` and `CONFETTI_V2_DB_PASSWORD` values. Compose refuses to start without them. Do not use production credentials. For local staging, copy `deploy/.env.example` to `deploy/.env` and replace both placeholders with unique long random values (for example, `openssl rand -hex 32`; hex is convenient for the database password used in `DATABASE_URL`). `.env` is ignored by the v2 Docker build context.
 - Optional `CONFETTI_V2_WEB_PORT` (defaults to `8080`). The browser-facing app and API health route are served on that port, at `/` and `/api/health` respectively.
 
-The API binds `0.0.0.0:4101` inside the Compose network because the current Nest bootstrap requires explicit `CONFETTI_ALLOW_EXTERNAL_BIND=true` for a non-loopback bind. Port 4101 is exposed only to Compose peers, not published on the host. The API health check calls `http://127.0.0.1:4101/api/health`; the web container has its own `/healthz` check. The web service waits for the API health check before starting.
+Compose starts a private PostgreSQL 16 service with a named v2 staging volume, waits for `pg_isready`, then starts the API. The API connects using `DATABASE_URL`, applies the idempotent additive `database/migrations/001_v2_foundation.sql` migration at startup, and records its version in `confetti_v2.schema_migrations`. Only objects in the `confetti_v2` schema are created; no legacy table is changed. The API binds `0.0.0.0:4101` inside Compose, not on the host. Health checks gate web startup.
 
 ## Build and run
 
@@ -16,23 +16,46 @@ From the repository root:
 
 ```sh
 cp v2/deploy/.env.example v2/deploy/.env
-# Edit v2/deploy/.env and set a unique staging-only CONFETTI_V2_ADMIN_TOKEN.
+# Edit v2/deploy/.env and set unique staging-only API and DB secrets.
 docker compose --env-file v2/deploy/.env -f v2/deploy/compose.staging.yml up --build -d
 ```
 
-Open `http://localhost:8080` (or your chosen `CONFETTI_V2_WEB_PORT`). Check the routed API with `curl -fsS http://localhost:8080/api/health`. Stop the stack with:
+Open `http://localhost:8080` (or your chosen port) and check `http://localhost:8080/api/health`. The staging API defaults to PostgreSQL persistence. Payment creation stores a `pending` record; `GET /api/payments` and `GET /api/payments/:id` read the stored status.
+
+### Sandbox-only payment simulator
+
+The Compose staging recipe explicitly enables `CONFETTI_V2_SANDBOX_SIMULATOR=true`. An admin bearer is required to call:
+
+```http
+POST /api/payments/:id/sandbox-result
+Authorization: Bearer <CONFETTI_V2_ADMIN_TOKEN>
+Content-Type: application/json
+
+{"status":"succeeded"}
+```
+
+`status` may be `succeeded` or `failed`; the simulator only writes a chosen local state transition to the v2 database. It does not initiate or verify a payment, and it does not call M-Pesa, Paystack, Lago, or any other payment/billing provider. It is not a real payment flow or a payment-provider integration. The route returns 404 unless its explicit staging/development flag is enabled and is always disabled in production mode. The staging admin secret is required for simulation.
+
+## Local checks
+
+From `v2/`:
+
+```sh
+npm run build
+npm test
+npm run smoke
+```
+
+The smoke runner boots compiled API and web processes on loopback using the explicit in-memory **test adapter**, not PostgreSQL. It checks creation/readback, pending → failed → succeeded, rejection of unauthenticated simulation and terminal regression, and source-level absence of provider clients. It never contacts a payment provider. PostgreSQL repository behavior is covered at a mocked SQL boundary. To verify real persistence in a deployment, use the isolated Compose staging database and restart the API container after creating a record; no existing or live database should be targeted by tests.
+
+## Stop and data lifecycle
 
 ```sh
 docker compose --env-file v2/deploy/.env -f v2/deploy/compose.staging.yml down
 ```
 
-The deploy recipe can be built from the v2 directory as well:
+This leaves the named staging database volume in place. Removing it is destructive and should be an explicit staging cleanup decision; do not remove or reuse a production volume. No migration should be run against a pre-existing/live database as part of these checks.
 
-```sh
-cd v2
-docker compose --env-file deploy/.env -f deploy/compose.staging.yml up --build -d
-```
+## Staging-only limitations and no cutover
 
-## Staging-only limitations
-
-This is not a production deployment or cutover plan. The API intentionally rejects `NODE_ENV=production`; Compose uses `NODE_ENV=staging` to retain that guard while exercising a production-style multi-stage build. The health JSON currently reports `mode: "development"` because the API is a development foundation. Payment drafts are in-memory and reset when the API container restarts; requests do not contact M-Pesa, a payment provider, or any external billing service. The workspace currently has no persistence, TLS/ingress, rate limiting, operational secret manager, or production authorization/session design. Do not expose this stack as a production service.
+This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider verification, webhook/signature flow, production authentication/session design, TLS/ingress, rate limiting, production secret manager, or operational approval. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use.
