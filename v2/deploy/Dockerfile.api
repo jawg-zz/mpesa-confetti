@@ -7,7 +7,7 @@ COPY apps/web/package.json apps/web/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 RUN npm ci --no-audit --no-fund
 COPY . .
-RUN npm run build:api
+RUN npm run build --workspace @confetti/contracts && npm run build:api
 
 # Reinstall production dependencies only; no frontend build tooling in the API image.
 FROM node:24-alpine AS runtime
