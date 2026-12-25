@@ -11,3 +11,7 @@ From `v2/`: `npm install`, `npm run build`, then in separate terminals `npm run 
 ## Migration rehearsal
 
 Use a disposable local PostgreSQL database named with `test`, `rehearse`, `disposable`, or `scratch`, then set `CONFETTI_REHEARSAL_DATABASE_URL` and run `npm run db:rehearse`. The runner rejects non-loopback hosts and ambiguous names, verifies objects, and rolls back. This is not a production migration or cutover process.
+
+## Staging container setup
+
+A separate two-container Compose recipe lives in `deploy/`: the API is reachable from the Nginx frontend over the private network, while the browser uses same-origin `/api` routes. See [staging-deployment.md](staging-deployment.md) for required environment values, health checks, commands, and explicit non-production limits. The Compose API uses `NODE_ENV=staging` because the current API entry point intentionally refuses `NODE_ENV=production`.

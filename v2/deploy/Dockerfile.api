@@ -1,0 +1,30 @@
+# Build the Nest API and shared contracts from the v2 workspace only.
+FROM node:24-alpine AS build
+WORKDIR /workspace
+COPY package.json package-lock.json ./
+COPY apps/api/package.json apps/api/package.json
+COPY apps/web/package.json apps/web/package.json
+COPY packages/contracts/package.json packages/contracts/package.json
+RUN npm ci --no-audit --no-fund
+COPY . .
+RUN npm run build:api
+
+# Reinstall production dependencies only; no frontend build tooling in the API image.
+FROM node:24-alpine AS runtime
+ENV NODE_ENV=staging \
+    PORT=4101 \
+    CONFETTI_BIND_HOST=0.0.0.0 \
+    CONFETTI_ALLOW_EXTERNAL_BIND=true
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY apps/api/package.json apps/api/package.json
+COPY apps/web/package.json apps/web/package.json
+COPY packages/contracts/package.json packages/contracts/package.json
+RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+COPY --from=build --chown=node:node /workspace/apps/api/dist ./apps/api/dist
+COPY --from=build --chown=node:node /workspace/packages/contracts/dist ./packages/contracts/dist
+USER node
+EXPOSE 4101
+HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:4101/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+CMD ["node", "apps/api/dist/main.js"]

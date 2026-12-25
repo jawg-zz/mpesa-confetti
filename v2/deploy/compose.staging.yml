@@ -1,0 +1,27 @@
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    environment:
+      NODE_ENV: staging
+      PORT: "4101"
+      CONFETTI_BIND_HOST: 0.0.0.0
+      CONFETTI_ALLOW_EXTERNAL_BIND: "true"
+      CONFETTI_V2_ADMIN_TOKEN: ${CONFETTI_V2_ADMIN_TOKEN:?Set a staging-only admin bearer token in the environment}
+    expose:
+      - "4101"
+    init: true
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${CONFETTI_V2_WEB_PORT:-8080}:80"
+    init: true
+    restart: unless-stopped
