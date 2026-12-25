@@ -9,7 +9,7 @@ export class MemoryPaymentRepository implements PaymentRepository {
   async list() { return [...this.rows.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)); }
   async get(id: string) { return this.rows.get(id) ?? null; }
   async create(request: CreatePaymentRequest) {
-    const item: PaymentSummary = { id: randomUUID(), status: 'pending', method: request.method, amountMinor: request.amountMinor, currency: 'KES', payerLabel: null, createdAt: new Date().toISOString() };
+    const item: PaymentSummary = { id: randomUUID(), status: 'pending', method: request.method, amountMinor: request.amountMinor, currency: 'KES', payerLabel: null, isSimulated: true, createdAt: new Date().toISOString() };
     this.rows.set(item.id, item);
     return item;
   }

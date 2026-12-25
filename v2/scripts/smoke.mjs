@@ -78,6 +78,7 @@ try {
   assert.equal(draft.amountMinor, 500);
   assert.equal(draft.method, 'mpesa');
   assert.equal(draft.payerLabel, null);
+  assert.equal(draft.isSimulated, true, 'draft is clearly marked synthetic until a provider is integrated');
   const beforeAuth = await fetch(`${apiBase}/payments/${draft.id}/sandbox-result`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'succeeded' }),
   });
@@ -100,6 +101,7 @@ try {
   assert.equal(list.length, 1, 'only local in-memory draft should be listed');
   assert.equal(list[0].id, draft.id);
   assert.equal(list[0].status, 'succeeded', 'terminal state is visible on subsequent read');
+  assert.equal(list[0].isSimulated, true, 'synthetic outcome remains clearly marked');
   assert.equal((await (await fetch(`${apiBase}/payments/${draft.id}`)).json()).status, 'succeeded');
 
   const denied = await fetch(`${apiBase}/admin/status`);

@@ -20,6 +20,7 @@ describe('additive data integrity migration', () => {
     assert.match(sql, /status text NOT NULL CHECK/);
     assert.match(sql, /method text NOT NULL CHECK/);
     assert.match(sql, /amount_minor bigint NOT NULL CHECK/);
+    assert.match(sql, /is_simulated boolean NOT NULL DEFAULT true/);
     assert.match(sql, /UNIQUE INDEX IF NOT EXISTS payments_provider_reference_unique/);
     assert.doesNotMatch(sql, /ALTER TABLE\s+(?!confetti_v2\.)/i);
   });

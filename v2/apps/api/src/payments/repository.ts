@@ -11,6 +11,7 @@ export function paymentFromRow(row: Record<string, unknown>): PaymentSummary {
   return {
     id: String(row.id), status: row.status as PaymentStatus, method: row.method as PaymentSummary['method'],
     amountMinor: Number(row.amount_minor), currency: 'KES', payerLabel: row.payer_label == null ? null : String(row.payer_label),
+    isSimulated: row.is_simulated === undefined ? true : Boolean(row.is_simulated),
     createdAt: new Date(String(row.created_at)).toISOString(),
   };
 }

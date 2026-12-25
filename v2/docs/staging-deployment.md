@@ -34,7 +34,7 @@ Content-Type: application/json
 {"status":"succeeded"}
 ```
 
-`status` may be `succeeded` or `failed`; the simulator only writes a chosen local state transition to the v2 database. It does not initiate or verify a payment, and it does not call M-Pesa, Paystack, Lago, or any other payment/billing provider. It is not a real payment flow or a payment-provider integration. The route returns 404 unless its explicit staging/development flag is enabled and is always disabled in production mode. The staging admin secret is required for simulation.
+`status` may be `succeeded` or `failed`; every v2 payment draft returns `isSimulated: true`, and the simulator only writes a chosen local state transition to the v2 database. It does not initiate or verify a payment, and it does not call M-Pesa, Paystack, Lago, or any other payment/billing provider. It is not a real payment flow or a payment-provider integration. The route returns 404 unless its explicit staging/development flag is enabled and is always disabled in production mode. The staging admin secret is required for simulation.
 
 ## Local checks
 

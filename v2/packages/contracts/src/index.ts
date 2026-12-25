@@ -7,6 +7,7 @@ export interface PaymentSummary {
   amountMinor: number;
   currency: 'KES';
   payerLabel: string | null;
+  isSimulated: boolean;
   createdAt: string;
 }
 export interface CreatePaymentRequest { method: PaymentMethod; amountMinor: number; phone?: string; email?: string; }
