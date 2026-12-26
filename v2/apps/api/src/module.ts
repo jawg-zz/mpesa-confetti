@@ -1,4 +1,4 @@
-import { Module, Controller, Delete, Get, Injectable, Patch, Post, Body, Headers, Param, Req, Res, Sse, HttpCode, UnauthorizedException, BadRequestException, NotFoundException, ConflictException, InternalServerErrorException, OnModuleDestroy, UseGuards } from '@nestjs/common';
+import { Module, Controller, Delete, Get, Injectable, Patch, Post, Body, Headers, Param, Req, Res, Sse, HttpCode, UnauthorizedException, BadRequestException, NotFoundException, ConflictException, InternalServerErrorException, ServiceUnavailableException, OnModuleDestroy, UseGuards } from '@nestjs/common';
 import type { MessageEvent } from '@nestjs/common';
 import type { Observable } from 'rxjs';
 import { Pool } from 'pg';
@@ -45,6 +45,8 @@ class PaymentsService implements OnModuleDestroy {
     return payment;
   }
   stream(): Observable<MessageEvent> { return this.events.stream(); }
+  hasCapacity(): boolean { return this.events.hasCapacity(); }
+  canAccept(): boolean { return this.events.canAccept(); }
   async onModuleDestroy() { await pool?.end(); }
 }
 
@@ -102,7 +104,10 @@ function authorizeAdmin(authorization?: string) {
 @Controller('payments') class PaymentsController {
   constructor(private readonly payments: PaymentsService) {}
   @Get() list() { return this.payments.list(); }
-  @Sse('events') events(): Observable<MessageEvent> { return this.payments.stream(); }
+  @Sse('events') events(): Observable<MessageEvent> {
+    if (!this.payments.hasCapacity()) throw new ServiceUnavailableException({ error: 'sse-capacity' });
+    return this.payments.stream();
+  }
   @Get(':id') async get(@Param('id') id: string) {
     const payment = await this.payments.get(id);
     if (!payment) throw new NotFoundException({ error: 'payment-not-found' });
