@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import type { PaymentMethod, PaymentSummary } from '@confetti/contracts';
 import type { PaymentRepository } from './repository';
 import type { ShadowPaymentRepository, ShadowPaymentSummary } from './shadow.repository';
@@ -56,6 +56,16 @@ export class ShadowPromotionConflictError extends ConflictException {
     this.category = category;
     this.reason = reason;
     this.code = category === 'blocked' ? 'shadow-promotion-blocked' : 'shadow-promotion-conflict';
+  }
+}
+
+export class ShadowMethodCorrectionBadRequestError extends BadRequestException {
+  readonly statusCode = 400;
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super({ error: code, message });
+    this.code = code;
+    this.message = message;
   }
 }
 
@@ -173,6 +183,44 @@ export class ShadowPromotionService {
       report.rows.push(row);
     }
     return report;
+  }
+
+  /**
+   * Audited correction of an unpromoted shadow row's method. This
+   * only rewrites `method` (plus the correction audit fields via the
+   * repository); it never changes amount/status/provider reference
+   * and never promotes anything.
+   */
+  async correctMethod(shadowId: string, method: unknown, note?: unknown): Promise<ShadowPaymentSummary> {
+    const normalizedMethod = typeof method === 'string' ? method.trim().toLowerCase() : '';
+    if (normalizedMethod !== 'mpesa' && normalizedMethod !== 'card') {
+      throw new ShadowMethodCorrectionBadRequestError('invalid-method', 'Shadow payment method must be mpesa or card.');
+    }
+    let normalizedNote: string | null = null;
+    if (note !== undefined && note !== null) {
+      if (typeof note !== 'string') {
+        throw new ShadowMethodCorrectionBadRequestError('invalid-method-correction-note', 'Shadow payment method correction note must be a string of at most 500 characters.');
+      }
+      normalizedNote = note.trim();
+      if (normalizedNote.length > 500) {
+        throw new ShadowMethodCorrectionBadRequestError('invalid-method-correction-note', 'Shadow payment method correction note must be a string of at most 500 characters.');
+      }
+      if (normalizedNote === '') normalizedNote = null;
+    }
+    const shadow = await this.shadows.get(shadowId);
+    if (!shadow) throw new ShadowPromotionNotFoundError();
+    if (shadow.promotedAt != null || shadow.promotedPaymentId != null) {
+      throw new ShadowPromotionConflictError('conflict', 'already-promoted', 'Shadow payment method correction conflict: shadow payment is already promoted.');
+    }
+    const updated = await this.shadows.correctMethod(shadowId, normalizedMethod, normalizedNote);
+    if (!updated) {
+      // The row disappeared or was promoted between the check above
+      // and the guarded repository update.
+      const current = await this.shadows.get(shadowId);
+      if (!current) throw new ShadowPromotionNotFoundError();
+      throw new ShadowPromotionConflictError('conflict', 'already-promoted', 'Shadow payment method correction conflict: shadow payment is already promoted.');
+    }
+    return updated;
   }
 
   async promote(shadowId: string): Promise<ShadowPromotionResult> {

@@ -2,8 +2,10 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryPaymentRepository } from '../src/payments/memory.repository';
 import { MemoryShadowPaymentRepository } from '../src/payments/shadow.memory.repository';
+import { PostgresShadowPaymentRepository } from '../src/payments/shadow.postgres.repository';
 import {
   ShadowPromotionService,
+  ShadowMethodCorrectionBadRequestError,
   ShadowPromotionConflictError,
   ShadowPromotionNotFoundError,
 } from '../src/payments/shadow-promotion.service';
@@ -475,5 +477,171 @@ describe('shadow promotion promote()', () => {
     });
     assert.equal((await shadows.get(shadowId))?.promotedPaymentId, live.id, 'the marker is left unchanged');
     assert.equal((await payments.list()).length, 1);
+  });
+});
+
+describe('shadow method correction', () => {
+  it('corrects a blocked unpromoted row so reconciliation classifies it as promotable, without promoting', async () => {
+    const shadows = new MemoryShadowPaymentRepository();
+    const payments = new MemoryPaymentRepository();
+    const service = new ShadowPromotionService(shadows, payments);
+    const shadowId = await insertShadow(shadows, { providerReference: 'inv-correct-blocked', method: null });
+
+    const before = await service.reconcile();
+    assert.equal(categoryOf(before, 'inv-correct-blocked'), 'blocked');
+    assert.equal(before.rows.find((row) => row.providerReference === 'inv-correct-blocked')?.reason, 'missing-method');
+
+    const corrected = await service.correctMethod(shadowId, ' CARD ', '  operator verified card  ');
+    assert.equal(corrected.id, shadowId);
+    assert.equal(corrected.method, 'card');
+    assert.equal(corrected.methodCorrectedFrom, null, 'previous method was null');
+    assert.equal(corrected.methodCorrectionNote, 'operator verified card', 'note is trimmed');
+    assert.ok(corrected.methodCorrectedAt && !Number.isNaN(Date.parse(corrected.methodCorrectedAt)), 'methodCorrectedAt is stamped');
+    assert.equal(corrected.amountMinor, 3000, 'correction never changes the amount');
+    assert.equal(corrected.status, 'succeeded', 'correction never changes the status');
+    assert.equal(corrected.providerReference, 'inv-correct-blocked', 'correction never changes the provider reference');
+    assert.equal(corrected.promotedAt, null, 'correction never promotes');
+    assert.equal(corrected.promotedPaymentId, null, 'correction never promotes');
+    assert.equal((await payments.list()).length, 0, 'correction creates no live payment');
+
+    const stored = await shadows.get(shadowId);
+    assert.equal(stored?.method, 'card');
+    assert.equal(stored?.methodCorrectedAt, corrected.methodCorrectedAt);
+    assert.equal((await shadows.list(20))[0].methodCorrectionNote, 'operator verified card');
+
+    const after = await service.reconcile();
+    assert.equal(categoryOf(after, 'inv-correct-blocked'), 'promotable');
+    assert.equal(after.promotable, 1);
+    assert.equal(after.blocked, 0);
+  });
+
+  it('records the previous method as methodCorrectedFrom on a later correction', async () => {
+    const shadows = new MemoryShadowPaymentRepository();
+    const payments = new MemoryPaymentRepository();
+    const service = new ShadowPromotionService(shadows, payments);
+    const shadowId = await insertShadow(shadows, { providerReference: 'inv-correct-from-mpesa', method: 'mpesa' });
+
+    const corrected = await service.correctMethod(shadowId, 'card');
+    assert.equal(corrected.method, 'card');
+    assert.equal(corrected.methodCorrectedFrom, 'mpesa');
+    assert.equal(corrected.methodCorrectionNote, null, 'an omitted note is stored as null');
+    assert.ok(corrected.methodCorrectedAt && !Number.isNaN(Date.parse(corrected.methodCorrectedAt)));
+    assert.equal(corrected.promotedAt, null);
+    assert.equal((await payments.list()).length, 0, 'correction alone never promotes');
+  });
+
+  it('rejects invalid method/note with 400, missing rows with 404, and promoted rows with 409', async () => {
+    const shadows = new MemoryShadowPaymentRepository();
+    const payments = new MemoryPaymentRepository();
+    const service = new ShadowPromotionService(shadows, payments);
+    const shadowId = await insertShadow(shadows, { providerReference: 'inv-correct-rejects', method: 'mpesa' });
+
+    for (const invalid of ['cash', '', '   ', 42, null, undefined]) {
+      await assert.rejects(service.correctMethod(shadowId, invalid as never), (error: unknown) => {
+        assert.ok(error instanceof ShadowMethodCorrectionBadRequestError);
+        assert.equal((error as { statusCode?: unknown }).statusCode, 400);
+        assert.equal((error as { code?: unknown }).code, 'invalid-method');
+        return true;
+      });
+    }
+    await assert.rejects(service.correctMethod(shadowId, 'card', 'x'.repeat(501)), (error: unknown) => {
+      assert.equal((error as { statusCode?: unknown }).statusCode, 400);
+      assert.equal((error as { code?: unknown }).code, 'invalid-method-correction-note');
+      return true;
+    });
+    await assert.rejects(service.correctMethod(shadowId, 'card', 42 as never), (error: unknown) => {
+      assert.equal((error as { statusCode?: unknown }).statusCode, 400);
+      return true;
+    });
+    const unchanged = await shadows.get(shadowId);
+    assert.equal(unchanged?.method, 'mpesa', 'rejected corrections leave the method unchanged');
+    assert.equal(unchanged?.methodCorrectedAt, null);
+    assert.equal(unchanged?.methodCorrectionNote, null);
+
+    await assert.rejects(service.correctMethod('missing-shadow-id', 'card'), (error: unknown) => {
+      assert.ok(error instanceof ShadowPromotionNotFoundError);
+      assert.equal((error as { statusCode?: unknown }).statusCode, 404);
+      return true;
+    });
+
+    const promotedId = await insertShadow(shadows, { providerReference: 'inv-correct-promoted', method: 'mpesa' });
+    await service.promote(promotedId);
+    await assert.rejects(service.correctMethod(promotedId, 'card', 'too late'), (error: unknown) => {
+      assert.ok(error instanceof ShadowPromotionConflictError);
+      assert.equal((error as { statusCode?: unknown }).statusCode, 409);
+      assert.equal((error as { code?: unknown }).code, 'shadow-promotion-conflict');
+      return true;
+    });
+    assert.equal((await shadows.get(promotedId))?.method, 'mpesa', 'a promoted row refuses correction');
+
+    const promotedAtOnlyId = await insertShadow(shadows, { providerReference: 'inv-correct-promoted-at-only', method: 'mpesa' });
+    shadowRowFor(shadows, promotedAtOnlyId).promotedAt = new Date().toISOString();
+    await assert.rejects(service.correctMethod(promotedAtOnlyId, 'card'), (error: unknown) => {
+      assert.equal((error as { statusCode?: unknown }).statusCode, 409);
+      assert.equal((error as { code?: unknown }).code, 'shadow-promotion-conflict');
+      return true;
+    });
+
+    assert.equal(await shadows.correctMethod(promotedId, 'card'), null, 'memory repository refuses promoted rows');
+    assert.equal(await shadows.correctMethod(promotedAtOnlyId, 'card'), null, 'memory repository refuses promotedAt-only rows');
+    assert.equal(await shadows.correctMethod('missing-shadow-id', 'card'), null, 'memory repository returns null for missing rows');
+  });
+
+  it('PostgreSQL correctMethod uses parameterized guarded SQL and maps the audit fields', async () => {
+    const calls: Array<{ sql: string; values?: unknown[] }> = [];
+    const correctedAt = new Date().toISOString();
+    const correctedRow = {
+      id: '99999999-9999-4999-8999-999999999999', provider: 'lago', provider_reference: 'inv-correct-pg',
+      status: 'succeeded', method: 'card', amount_minor: '3000', currency: 'KES',
+      payer_label: 'Alice Payer', organization_id: 'org-1', event_type: 'invoice.payment_succeeded',
+      source_webhook_id: '7', created_at: new Date().toISOString(), promoted_at: null, promoted_payment_id: null,
+      method_corrected_at: correctedAt, method_corrected_from: 'mpesa',
+      method_correction_note: 'operator verified card',
+    };
+    const fakePool = {
+      query: async (sql: string, values?: unknown[]) => {
+        calls.push({ sql, values });
+        if (sql.includes('UPDATE confetti_v2.shadow_payments')) {
+          return { rows: [{ ...correctedRow, method: values?.[1], method_correction_note: values?.[2] }], rowCount: 1 };
+        }
+        if (sql.includes('FROM confetti_v2.shadow_payments')) return { rows: [correctedRow], rowCount: 1 };
+        return { rows: [], rowCount: 0 };
+      },
+    } as never;
+    const repository = new PostgresShadowPaymentRepository(fakePool);
+
+    const updated = await repository.correctMethod(correctedRow.id, 'card', 'operator verified card');
+    assert.equal(updated?.method, 'card');
+    assert.equal(updated?.methodCorrectedFrom, 'mpesa');
+    assert.equal(updated?.methodCorrectionNote, 'operator verified card');
+    assert.equal(updated?.methodCorrectedAt, correctedAt);
+    assert.equal(updated?.amountMinor, 3000);
+    assert.equal(updated?.providerReference, 'inv-correct-pg');
+    assert.equal(updated?.promotedAt, null);
+    const updateCall = calls.at(-1);
+    assert.match(updateCall?.sql ?? '', /UPDATE confetti_v2\.shadow_payments/);
+    assert.match(updateCall?.sql ?? '', /SET method = \$2, method_corrected_at = now\(\), method_corrected_from = method, method_correction_note = \$3, updated_at = now\(\)/);
+    assert.match(updateCall?.sql ?? '', /WHERE id = \$1 AND promoted_at IS NULL AND promoted_payment_id IS NULL/);
+    assert.match(updateCall?.sql ?? '', /method_corrected_at, method_corrected_from, method_correction_note/, 'RETURNING includes the audit columns');
+    assert.deepEqual(updateCall?.values, [correctedRow.id, 'card', 'operator verified card']);
+    assert.ok(!(updateCall?.sql ?? '').includes(correctedRow.id), 'id is parameterized, never interpolated');
+    assert.ok(!(updateCall?.sql ?? '').includes('operator verified card'), 'note is parameterized, never interpolated');
+
+    const fetched = await repository.get(correctedRow.id);
+    assert.equal(fetched?.methodCorrectedFrom, 'mpesa');
+    assert.equal(fetched?.methodCorrectionNote, 'operator verified card');
+    assert.match(calls.at(-1)?.sql ?? '', /method_corrected_at, method_corrected_from, method_correction_note/, 'get() SELECT includes the audit columns');
+    const listed = await repository.list(20);
+    assert.equal(listed[0].methodCorrectedAt, correctedAt);
+    assert.match(calls.at(-1)?.sql ?? '', /method_corrected_at, method_corrected_from, method_correction_note/, 'list() SELECT includes the audit columns');
+
+    const nullRepository = new PostgresShadowPaymentRepository({
+      query: async (sql: string, values?: unknown[]) => {
+        calls.push({ sql, values });
+        return { rows: [], rowCount: 0 };
+      },
+    } as never);
+    assert.equal(await nullRepository.correctMethod(correctedRow.id, 'card'), null, 'a guarded update matching no unpromoted row returns null');
+    assert.deepEqual(calls.at(-1)?.values, [correctedRow.id, 'card', null], 'an omitted note is passed as a null parameter');
   });
 });

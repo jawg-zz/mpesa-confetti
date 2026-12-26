@@ -431,11 +431,14 @@ describe('shadow payments service (memory processor)', () => {
     assert.equal(rows[0].sourceWebhookId, 1);
     assert.equal(rows[0].promotedAt, null, 'a freshly stored shadow row is not promoted');
     assert.equal(rows[0].promotedPaymentId, null, 'a freshly stored shadow row has no promoted payment');
+    assert.equal(rows[0].methodCorrectedAt, null, 'a freshly stored shadow row has no method correction');
+    assert.equal(rows[0].methodCorrectedFrom, null, 'a freshly stored shadow row has no corrected-from method');
+    assert.equal(rows[0].methodCorrectionNote, null, 'a freshly stored shadow row has no correction note');
     assert.match(rows[0].id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
     assert.ok(!Number.isNaN(Date.parse(rows[0].createdAt)));
     assert.deepEqual(
       Object.keys(rows[0]).sort(),
-      ['amountMinor', 'createdAt', 'currency', 'eventType', 'id', 'method', 'organizationId', 'payerLabel', 'promotedAt', 'promotedPaymentId', 'provider', 'providerReference', 'sourceWebhookId', 'status'],
+      ['amountMinor', 'createdAt', 'currency', 'eventType', 'id', 'method', 'methodCorrectedAt', 'methodCorrectedFrom', 'methodCorrectionNote', 'organizationId', 'payerLabel', 'promotedAt', 'promotedPaymentId', 'provider', 'providerReference', 'sourceWebhookId', 'status'],
       'listed shadow rows expose allowlisted safe fields only',
     );
   });
@@ -861,5 +864,14 @@ describe('shadow promotion migration 004', () => {
     assert.match(sql, /ALTER TABLE confetti_v2\.shadow_payments ADD COLUMN IF NOT EXISTS promoted_at timestamptz/);
     assert.match(sql, /promoted_payment_id uuid REFERENCES confetti_v2\.payments\(id\) ON DELETE SET NULL/);
     assert.match(sql, /CREATE INDEX IF NOT EXISTS shadow_payments_promoted_at_idx ON confetti_v2\.shadow_payments \(promoted_at\)/);
+  });
+});
+
+describe('shadow method correction migration 005', () => {
+  it('adds the method correction audit columns additively', async () => {
+    const sql = await readFile(new URL('../../../database/migrations/005_shadow_method_correction.sql', import.meta.url), 'utf8');
+    assert.match(sql, /ALTER TABLE confetti_v2\.shadow_payments ADD COLUMN IF NOT EXISTS method_corrected_at timestamptz/);
+    assert.match(sql, /ADD COLUMN IF NOT EXISTS method_corrected_from text/);
+    assert.match(sql, /ADD COLUMN IF NOT EXISTS method_correction_note text/);
   });
 });

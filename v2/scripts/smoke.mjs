@@ -75,7 +75,7 @@ try {
     return `${headerSegment}.${payloadSegment}.${signer.sign(signingKey).toString('base64url')}`;
   }
   api = launch(process.execPath, ['apps/api/dist/main.js'], {
-    NODE_ENV: 'development', CONFETTI_BIND_HOST: '127.0.0.1', PORT: String(apiPort), CONFETTI_V2_ADMIN_TOKEN: token, CONFETTI_V2_STORAGE: 'memory', CONFETTI_V2_SANDBOX_SIMULATOR: 'true', CONFETTI_V2_LAGO_WEBHOOKS: 'true', CONFETTI_V2_LAGO_PUBLIC_KEY_B64: lagoPublicKeyB64, CONFETTI_V2_LAGO_SHADOW_PROCESSING: 'true', CONFETTI_V2_LAGO_PROMOTION: 'true', CONFETTI_V2_LAGO_SHADOW_WORKER: 'false',
+    NODE_ENV: 'development', CONFETTI_BIND_HOST: '127.0.0.1', PORT: String(apiPort), CONFETTI_V2_ADMIN_TOKEN: token, CONFETTI_V2_STORAGE: 'memory', CONFETTI_V2_SANDBOX_SIMULATOR: 'true', CONFETTI_V2_LAGO_WEBHOOKS: 'true', CONFETTI_V2_LAGO_PUBLIC_KEY_B64: lagoPublicKeyB64, CONFETTI_V2_LAGO_SHADOW_PROCESSING: 'true', CONFETTI_V2_LAGO_PROMOTION: 'true', CONFETTI_V2_LAGO_SHADOW_CORRECTION: 'true', CONFETTI_V2_LAGO_SHADOW_WORKER: 'false',
   });
   web = launch(process.execPath, ['../../node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'], {}, path.join(root, 'apps/web'));
 
@@ -413,6 +413,71 @@ try {
   assert.equal(reconciliationAfterPromotion.promotable, 0, 'no shadow row remains promotable after promotion');
   assert.equal(reconciliationAfterPromotion.blocked, 1, 'the method-less shadow row remains blocked after promotion');
 
+  // Shadow method correction (its own flag, enabled above, separate
+  // from the promotion flag): the blocked method-less row is
+  // corrected to card with an audit note. Correction only rewrites
+  // the method plus audit fields on that unpromoted row -- it never
+  // promotes it and never changes its amount, so afterwards the row
+  // reconciles as promotable (not promoted) and no live payment is
+  // created for it. The already-promoted row refuses correction.
+  const deniedCorrectionResponse = await fetch(`${apiBase}/admin/shadow-payments/${blockedShadow.id}/method`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ method: 'card', note: 'smoke operator verified card' }),
+  });
+  assert.equal(deniedCorrectionResponse.status, 401, 'shadow method correction must deny a missing bearer');
+  const invalidCorrectionResponse = await fetch(`${apiBase}/admin/shadow-payments/${blockedShadow.id}/method`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ method: 'cash' }),
+  });
+  assert.equal(invalidCorrectionResponse.status, 400, 'correcting a shadow method to an unsupported method returns 400');
+  const missingCorrectionResponse = await fetch(`${apiBase}/admin/shadow-payments/missing-smoke-shadow-id/method`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ method: 'card' }),
+  });
+  assert.equal(missingCorrectionResponse.status, 404, 'correcting a missing shadow row returns 404');
+  const promotedCorrectionResponse = await fetch(`${apiBase}/admin/shadow-payments/${promotableShadow.id}/method`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ method: 'card' }),
+  });
+  assert.equal(promotedCorrectionResponse.status, 409, 'correcting an already promoted shadow row returns 409');
+  assert.equal((await promotedCorrectionResponse.json()).error, 'shadow-promotion-conflict', 'promoted correction refusal is a shadow-promotion-conflict');
+  const correctionResponse = await fetch(`${apiBase}/admin/shadow-payments/${blockedShadow.id}/method`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ method: 'card', note: 'smoke operator verified card' }),
+  });
+  assert.equal(correctionResponse.status, 200, 'correcting the blocked shadow row method should succeed with the correction flag');
+  const correctedShadow = await correctionResponse.json();
+  assert.equal(correctedShadow.id, blockedShadow.id, 'correction identifies the blocked shadow row');
+  assert.equal(correctedShadow.method, 'card', 'the blocked shadow method is corrected to card');
+  assert.ok(correctedShadow.methodCorrectedAt && !Number.isNaN(Date.parse(correctedShadow.methodCorrectedAt)), 'correction stamps methodCorrectedAt');
+  assert.equal(correctedShadow.methodCorrectedFrom, null, 'methodCorrectedFrom records the previous (null) method');
+  assert.equal(correctedShadow.methodCorrectionNote, 'smoke operator verified card', 'correction records the operator note');
+  assert.equal(correctedShadow.amountMinor, 2500, 'correction never changes the shadow amount');
+  assert.equal(correctedShadow.status, 'succeeded', 'correction never changes the shadow status');
+  assert.equal(correctedShadow.providerReference, 'smoke-shadow-invoice-1', 'correction never changes the provider reference');
+  assert.equal(correctedShadow.promotedAt, null, 'correction does not promote the shadow row');
+  assert.equal(correctedShadow.promotedPaymentId, null, 'correction does not promote the shadow row');
+  const reconciliationAfterCorrectionResponse = await fetch(`${apiBase}/admin/shadow-payments/reconciliation`, { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(reconciliationAfterCorrectionResponse.status, 200, 'reconciliation after correction should succeed');
+  const reconciliationAfterCorrection = await reconciliationAfterCorrectionResponse.json();
+  assert.equal(reconciliationAfterCorrection.total, 2, 'reconciliation after correction still covers both shadow rows');
+  assert.equal(reconciliationAfterCorrection.promoted, 1, 'the previously promoted shadow row remains promoted');
+  assert.equal(reconciliationAfterCorrection.promotable, 1, 'the corrected shadow row is now promotable');
+  assert.equal(reconciliationAfterCorrection.blocked, 0, 'no shadow row remains blocked after correction');
+  const correctedReconciliationRow = reconciliationAfterCorrection.rows.find(row => row.providerReference === 'smoke-shadow-invoice-1');
+  assert.ok(correctedReconciliationRow, 'reconciliation row for the corrected shadow exists');
+  assert.equal(correctedReconciliationRow.category, 'promotable', 'the corrected row reconciles as promotable, not promoted');
+  assert.equal(correctedReconciliationRow.method, 'card', 'reconciliation reflects the corrected method');
+  const liveAfterCorrection = await (await fetch(`${apiBase}/payments`)).json();
+  assert.equal(liveAfterCorrection.length, 2, 'correction creates no live payment; promotion remains a separate explicit step');
+  const shadowAfterCorrection = await (await fetch(`${apiBase}/admin/shadow-payments`, { headers: { authorization: `Bearer ${token}` } })).json();
+  const correctedListedRow = shadowAfterCorrection.rows.find(row => row.providerReference === 'smoke-shadow-invoice-1');
+  assert.ok(correctedListedRow, 'the corrected shadow row remains listed');
+  assert.equal(correctedListedRow.method, 'card', 'the listed corrected shadow row carries the new method');
+  assert.equal(correctedListedRow.methodCorrectionNote, 'smoke operator verified card', 'the listed corrected shadow row carries the correction note');
+  assert.equal(correctedListedRow.promotedAt, null, 'the corrected shadow row remains unpromoted until an explicit promotion');
+  assert.equal(correctedListedRow.promotedPaymentId, null, 'the corrected shadow row remains unpromoted until an explicit promotion');
+
   const htmlResponse = await waitFor(webBase, web);
   const html = await htmlResponse.text();
   assert.match(html, /<div id="root"><\/div>/, 'built frontend entry HTML should contain the app mount');
@@ -427,7 +492,7 @@ try {
   const apiSource = await readFile(path.join(root, 'apps/api/src/module.ts'), 'utf8');
   assert.doesNotMatch(apiSource, /fetch\s*\(|axios|mpesa\.com|paystack|lago\.io/i, 'API has no payment-provider network client/integration');
   assert.match(apiSource, /CONFETTI_V2_SANDBOX_SIMULATOR/, 'simulator is explicit opt-in only');
-  console.log('Smoke check passed: API boot, explicit memory test adapter, durable repository contract, pending→failed→succeeded sandbox lifecycle, real SSE payment-events endpoint (HTTP 200, text/event-stream, succeeded payment event), auth boundaries, signature-verified Lago webhook inbox (200 valid signed body match, duplicate via canonical payload with fresh X-Lago-Unique-Key ignored, key-order dedupe, whitespace-variant acceptance, 400 webhook-body-mismatch and malformed JSON, 401 invalid signature and non-jwt algorithm header, 400 missing raw body, admin stats), admin-triggered Lago shadow payments (two signed successful invoice events processed into the separate shadow table, counts asserted, inbox {total:6,pending:0}, shadow {total:2} with matching providerReference/amountMinor/status/payerLabel/organizationId/eventType, re-processing claims zero with no duplicate, processing creates no live payment) and flag-gated shadow promotion (reconciliation blocked:1 promotable:1, blocked promote 409, missing promote 404, promotable promote 200 into exactly one succeeded isSimulated=false live payment linked by provider reference, shadow promotedAt/promotedPaymentId set, second promote idempotent with no additional live payment), no provider network integration, and built frontend.');
+  console.log('Smoke check passed: API boot, explicit memory test adapter, durable repository contract, pending→failed→succeeded sandbox lifecycle, real SSE payment-events endpoint (HTTP 200, text/event-stream, succeeded payment event), auth boundaries, signature-verified Lago webhook inbox (200 valid signed body match, duplicate via canonical payload with fresh X-Lago-Unique-Key ignored, key-order dedupe, whitespace-variant acceptance, 400 webhook-body-mismatch and malformed JSON, 401 invalid signature and non-jwt algorithm header, 400 missing raw body, admin stats), admin-triggered Lago shadow payments (two signed successful invoice events processed into the separate shadow table, counts asserted, inbox {total:6,pending:0}, shadow {total:2} with matching providerReference/amountMinor/status/payerLabel/organizationId/eventType, re-processing claims zero with no duplicate, processing creates no live payment) and flag-gated shadow promotion (reconciliation blocked:1 promotable:1, blocked promote 409, missing promote 404, promotable promote 200 into exactly one succeeded isSimulated=false live payment linked by provider reference, shadow promotedAt/promotedPaymentId set, second promote idempotent with no additional live payment) and flag-gated shadow method correction (401 without bearer, 400 invalid method, 404 missing row, 409 already-promoted row as shadow-promotion-conflict, blocked row PATCH to card 200 with methodCorrectedAt/methodCorrectedFrom/methodCorrectionNote, reconciliation then promotable:1 blocked:0 promoted:1 with no live payment created and the corrected row still unpromoted), no provider network integration, and built frontend.');
 } catch (error) {
   console.error(error);
   if (api?.output) console.error('API output:\n' + api.output);

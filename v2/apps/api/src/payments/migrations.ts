@@ -7,12 +7,14 @@ const MIGRATIONS: Array<{ file: string; version: string }> = [
   { file: '002_webhook_inbox.sql', version: '002_webhook_inbox' },
   { file: '003_shadow_payments.sql', version: '003_shadow_payments' },
   { file: '004_shadow_promotion.sql', version: '004_shadow_promotion' },
+  { file: '005_shadow_method_correction.sql', version: '005_shadow_method_correction' },
 ];
 
 /**
  * Applies the idempotent v2 migrations, in order, to the configured
  * staging database: 001_v2_foundation.sql, then 002_webhook_inbox.sql,
- * then 003_shadow_payments.sql, then 004_shadow_promotion.sql. Each version is recorded in
+ * then 003_shadow_payments.sql, then 004_shadow_promotion.sql, then
+ * 005_shadow_method_correction.sql. Each version is recorded in
  * confetti_v2.schema_migrations.
  *
  * The optional second argument may be a migrations directory (the

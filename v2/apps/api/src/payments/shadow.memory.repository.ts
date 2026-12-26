@@ -32,6 +32,9 @@ export class MemoryShadowPaymentRepository implements ShadowPaymentRepository {
       createdAt: new Date().toISOString(),
       promotedAt: null,
       promotedPaymentId: null,
+      methodCorrectedAt: null,
+      methodCorrectedFrom: null,
+      methodCorrectionNote: null,
     };
     this.rows.push(row);
     return { id: row.id, duplicate: false, inserted: true };
@@ -60,6 +63,16 @@ export class MemoryShadowPaymentRepository implements ShadowPaymentRepository {
     if (!row) return null;
     row.promotedAt = new Date().toISOString();
     row.promotedPaymentId = paymentId;
+    return { ...row };
+  }
+
+  async correctMethod(id: string, method: string, note?: string | null): Promise<ShadowPaymentSummary | null> {
+    const row = this.rows.find((candidate) => candidate.id === id);
+    if (!row || row.promotedAt != null || row.promotedPaymentId != null) return null;
+    row.methodCorrectedFrom = row.method ?? null;
+    row.method = method;
+    row.methodCorrectedAt = new Date().toISOString();
+    row.methodCorrectionNote = note ?? null;
     return { ...row };
   }
 

@@ -14,6 +14,7 @@ const MIGRATIONS: Array<{ file: string; version: string }> = [
   { file: '002_webhook_inbox.sql', version: '002_webhook_inbox' },
   { file: '003_shadow_payments.sql', version: '003_shadow_payments' },
   { file: '004_shadow_promotion.sql', version: '004_shadow_promotion' },
+  { file: '005_shadow_method_correction.sql', version: '005_shadow_method_correction' },
 ];
 
 const client = new Client({ connectionString });
@@ -34,6 +35,11 @@ try {
   const shadowPromotionColumns = shadowPromotionCheck.rows.map((row: { column_name: string }) => row.column_name);
   if (!shadowPromotionColumns.includes('promoted_at')) throw new Error('Migration verification failed: shadow_promotion promoted_at column missing on shadow_payments.');
   if (!shadowPromotionColumns.includes('promoted_payment_id')) throw new Error('Migration verification failed: shadow_promotion promoted_payment_id column missing on shadow_payments.');
+  const shadowCorrectionCheck = await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema='confetti_v2' AND table_name='shadow_payments' AND column_name IN ('method_corrected_at', 'method_corrected_from', 'method_correction_note') ORDER BY column_name");
+  const shadowCorrectionColumns = shadowCorrectionCheck.rows.map((row: { column_name: string }) => row.column_name);
+  if (!shadowCorrectionColumns.includes('method_corrected_at')) throw new Error('Migration verification failed: shadow_method_correction method_corrected_at column missing on shadow_payments.');
+  if (!shadowCorrectionColumns.includes('method_corrected_from')) throw new Error('Migration verification failed: shadow_method_correction method_corrected_from column missing on shadow_payments.');
+  if (!shadowCorrectionColumns.includes('method_correction_note')) throw new Error('Migration verification failed: shadow_method_correction method_correction_note column missing on shadow_payments.');
   await client.query('ROLLBACK'); // rehearsal leaves no database changes behind
   console.log('Disposable migration rehearsal passed; transaction rolled back. Objects:', tableNames.join(', '));
 } catch (error) { await client.query('ROLLBACK'); throw error; } finally { await client.end(); }

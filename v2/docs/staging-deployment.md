@@ -8,7 +8,7 @@ This is an isolated staging recipe for the `v2/` workspace. It does not modify t
 - Staging-only `CONFETTI_V2_ADMIN_TOKEN` and `CONFETTI_V2_DB_PASSWORD` values. Compose refuses to start without them. Do not use production credentials. For local staging, copy `deploy/.env.example` to `deploy/.env` and replace both placeholders with unique long random values (for example, `openssl rand -hex 32`; hex is convenient for the database password used in `DATABASE_URL`). `.env` is ignored by the v2 Docker build context.
 - Optional `CONFETTI_V2_WEB_PORT` (defaults to `8080`). The browser-facing app and API health route are served on that port, at `/` and `/api/health` respectively.
 
-Compose starts a private PostgreSQL 16 service with a named v2 staging volume, waits for `pg_isready`, then starts the API. The API connects using `DATABASE_URL`, applies the idempotent additive `database/migrations/001_v2_foundation.sql`, `database/migrations/002_webhook_inbox.sql`, `database/migrations/003_shadow_payments.sql`, and `database/migrations/004_shadow_promotion.sql` migrations at startup, in order, and records all four versions (`001_v2_foundation`, `002_webhook_inbox`, `003_shadow_payments`, and `004_shadow_promotion`) in `confetti_v2.schema_migrations`. Only objects in the `confetti_v2` schema are created; no legacy table is changed. The API binds `0.0.0.0:4101` inside Compose, not on the host. Health checks gate web startup.
+Compose starts a private PostgreSQL 16 service with a named v2 staging volume, waits for `pg_isready`, then starts the API. The API connects using `DATABASE_URL`, applies the idempotent additive `database/migrations/001_v2_foundation.sql`, `database/migrations/002_webhook_inbox.sql`, `database/migrations/003_shadow_payments.sql`, `database/migrations/004_shadow_promotion.sql`, and `database/migrations/005_shadow_method_correction.sql` migrations at startup, in order, and records all five versions (`001_v2_foundation`, `002_webhook_inbox`, `003_shadow_payments`, `004_shadow_promotion`, and `005_shadow_method_correction`) in `confetti_v2.schema_migrations`. Only objects in the `confetti_v2` schema are created; no legacy table is changed. The API binds `0.0.0.0:4101` inside Compose, not on the host. Health checks gate web startup.
 
 ## Build and run
 
@@ -274,7 +274,7 @@ bearer, gated by the same
 check as the process endpoint (404 when disabled). Each row exposes only allowlisted safe fields (`id`,
 `provider`, `providerReference`, `status`, `method`, `amountMinor`,
 `currency`, `payerLabel`, `organizationId`, `eventType`,
-`sourceWebhookId`, `createdAt`, `promotedAt`, `promotedPaymentId`) — never the raw webhook payload. `promotedAt`/`promotedPaymentId` are null until the row is promoted (see below); `004_shadow_promotion.sql` adds the underlying `promoted_at`/`promoted_payment_id` columns plus an index on `promoted_at`.
+`sourceWebhookId`, `createdAt`, `promotedAt`, `promotedPaymentId`, `methodCorrectedAt`, `methodCorrectedFrom`, `methodCorrectionNote`) — never the raw webhook payload. `promotedAt`/`promotedPaymentId` are null until the row is promoted (see below); `004_shadow_promotion.sql` adds the underlying `promoted_at`/`promoted_payment_id` columns plus an index on `promoted_at`. The correction fields are null until an unpromoted row's method is corrected (see below); `005_shadow_method_correction.sql` adds the underlying `method_corrected_at`/`method_corrected_from`/`method_correction_note` columns.
 
 Privacy caveat: shadow rows copy a small subset of the webhook
 payload (payer label, organization and invoice identifiers, amount)
@@ -412,6 +412,56 @@ shadow row whose method was never present (the mapper leaves it
 null) stays `blocked` until an operator resolves it out of band;
 promotion does not guess.
 
+#### Shadow method correction (flag-gated, admin-only)
+
+`005_shadow_method_correction.sql` adds `method_corrected_at timestamptz`,
+`method_corrected_from text`, and `method_correction_note text` to
+`confetti_v2.shadow_payments`. These audit fields record when an
+unpromoted shadow row's method was corrected, the previous method
+(null when it had none), and the operator's optional note (null when
+omitted); they are exposed on the admin shadow summary as
+`methodCorrectedAt`, `methodCorrectedFrom`, and `methodCorrectionNote`.
+
+One admin endpoint corrects a shadow method:
+
+```http
+PATCH /api/admin/shadow-payments/:id/method
+Authorization: Bearer <CONFETTI_V2_ADMIN_TOKEN>
+Content-Type: application/json
+
+{"method": "card", "note": "operator verified card"}
+```
+
+- It requires the same `CONFETTI_V2_ADMIN_TOKEN` bearer as the other
+  admin endpoints (401 when missing/invalid) and returns 404
+  (`shadow-method-correction-disabled`) unless
+  `CONFETTI_V2_LAGO_SHADOW_CORRECTION === "true"` and
+  `NODE_ENV !== "production"`. The Compose staging recipe passes the
+  flag through with a safe default off
+  (`CONFETTI_V2_LAGO_SHADOW_CORRECTION: ${CONFETTI_V2_LAGO_SHADOW_CORRECTION:-false}`),
+  so correction is **disabled by default**; it is independent of the
+  shadow-processing and promotion flags and must be enabled
+  separately.
+- The only allowed methods are `mpesa` and `card`, after trimming and
+  lower-casing; any other value returns 400. The optional `note` is
+  trimmed and must be at most 500 characters (otherwise 400); an
+  omitted or blank note is stored as null.
+- A missing shadow id returns 404. An already promoted row (either
+  `promoted_at` or `promoted_payment_id` set) refuses correction with
+  409 (`shadow-promotion-conflict`); the repository update is guarded
+  by `WHERE id = $1 AND promoted_at IS NULL AND promoted_payment_id IS NULL`
+  with parameterized values.
+- On success it sets the new `method`, `method_corrected_at = now()`,
+  `method_corrected_from` to the previous method, and
+  `method_correction_note` to the note, plus `updated_at = now()`, and
+  returns the updated shadow summary (HTTP 200).
+- Correction **never promotes** anything: it creates no live payment,
+  sets no promoted marker, and emits no SSE event. It also never
+  changes `amountMinor`, status, provider reference, or currency. A
+  corrected row merely becomes eligible for the separate, explicitly
+  flag-gated promotion endpoint; correcting a blocked row can move it
+  from `blocked` to `promotable` in reconciliation without promoting it.
+
 Visibility caveats: because a promoted payment is written with
 `is_simulated = false`, it **does** appear in `GET /api/payments`
 (and `GET /api/payments/:id`) as a succeeded payment. Its
@@ -447,7 +497,7 @@ npm test
 npm run smoke
 ```
 
-The smoke runner boots compiled API and web processes on loopback using the explicit in-memory **test adapter**, not PostgreSQL. It checks creation/readback, pending → failed → succeeded, rejection of unauthenticated simulation and terminal regression, and source-level absence of provider clients. It never contacts a payment provider. Its SSE smoke coverage opens the real `GET /api/payments/events` endpoint before the succeeding sandbox transition (the stream has no replay), asserts HTTP 200 with `content-type: text/event-stream`, then reads the named `payment` event for that draft and asserts it contains the draft's payment id and `succeeded` status. Its Lago shadow coverage posts two signed successful invoice events in addition to the earlier inbox events (the first with no payment method, the second with `invoice.payment_method="mpesa"` and currency KES), calls the admin process endpoint and asserts the counts, the drained inbox stats (`pending: 0`), and both shadow rows' `providerReference`/`amountMinor`/`status`/`payerLabel`/`organizationId`/`eventType`/`method`, then re-runs processing and asserts zero claimed rows and no duplicate shadow payment. Its promotion coverage (the smoke API sets `CONFETTI_V2_LAGO_PROMOTION=true` alongside the shadow processing flag) asserts reconciliation counts `blocked: 1, promotable: 1` (plus zero promoted/matched/conflict), a 409 promoting the blocked row, a 404 promoting a missing row, a 200 promoting the mpesa row into exactly one succeeded `isSimulated=false` live payment in `GET /api/payments` linked via the shadow row's `promotedPaymentId`, and an idempotent second promotion returning the same payment with no additional live row. The smoke API explicitly sets `CONFETTI_V2_LAGO_SHADOW_WORKER=false`, so smoke exercises the manual admin endpoint only and never enables the background worker; the worker itself is covered by API unit tests with a mocked `processPending`. The SSE socket is bounded by an abort timeout and cancelled in a `finally` block, so a missing event fails the smoke run instead of hanging it. PostgreSQL repository behavior is covered at a mocked SQL boundary. To verify real persistence in a deployment, use the isolated Compose staging database and restart the API container after creating a record; no existing or live database should be targeted by tests.
+The smoke runner boots compiled API and web processes on loopback using the explicit in-memory **test adapter**, not PostgreSQL. It checks creation/readback, pending → failed → succeeded, rejection of unauthenticated simulation and terminal regression, and source-level absence of provider clients. It never contacts a payment provider. Its SSE smoke coverage opens the real `GET /api/payments/events` endpoint before the succeeding sandbox transition (the stream has no replay), asserts HTTP 200 with `content-type: text/event-stream`, then reads the named `payment` event for that draft and asserts it contains the draft's payment id and `succeeded` status. Its Lago shadow coverage posts two signed successful invoice events in addition to the earlier inbox events (the first with no payment method, the second with `invoice.payment_method="mpesa"` and currency KES), calls the admin process endpoint and asserts the counts, the drained inbox stats (`pending: 0`), and both shadow rows' `providerReference`/`amountMinor`/`status`/`payerLabel`/`organizationId`/`eventType`/`method`, then re-runs processing and asserts zero claimed rows and no duplicate shadow payment. Its promotion coverage (the smoke API sets `CONFETTI_V2_LAGO_PROMOTION=true` alongside the shadow processing flag) asserts reconciliation counts `blocked: 1, promotable: 1` (plus zero promoted/matched/conflict), a 409 promoting the blocked row, a 404 promoting a missing row, a 200 promoting the mpesa row into exactly one succeeded `isSimulated=false` live payment in `GET /api/payments` linked via the shadow row's `promotedPaymentId`, and an idempotent second promotion returning the same payment with no additional live row. Its method-correction coverage (the smoke API also sets `CONFETTI_V2_LAGO_SHADOW_CORRECTION=true`) PATCHes the blocked method-less row to `card` with a note, asserts 200 with `methodCorrectedAt`/`methodCorrectedFrom`/`methodCorrectionNote`, asserts reconciliation then classifies it as `promotable`, and asserts no live payment was created and the row remains unpromoted (smoke does not promote it). The smoke API explicitly sets `CONFETTI_V2_LAGO_SHADOW_WORKER=false`, so smoke exercises the manual admin endpoint only and never enables the background worker; the worker itself is covered by API unit tests with a mocked `processPending`. The SSE socket is bounded by an abort timeout and cancelled in a `finally` block, so a missing event fails the smoke run instead of hanging it. PostgreSQL repository behavior is covered at a mocked SQL boundary. To verify real persistence in a deployment, use the isolated Compose staging database and restart the API container after creating a record; no existing or live database should be targeted by tests.
 
 ## Stop and data lifecycle
 

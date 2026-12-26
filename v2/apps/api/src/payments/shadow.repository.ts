@@ -40,6 +40,9 @@ export interface ShadowPaymentSummary {
   createdAt: string;
   promotedAt: string | null;
   promotedPaymentId: string | null;
+  methodCorrectedAt: string | null;
+  methodCorrectedFrom: string | null;
+  methodCorrectionNote: string | null;
 }
 
 export type ShadowPaymentRow = ShadowPaymentSummary;
@@ -61,6 +64,7 @@ export interface ShadowPaymentRepository {
   list(limit?: number): Promise<ShadowPaymentSummary[]>;
   get(id: string): Promise<ShadowPaymentSummary | null>;
   markPromoted(id: string, paymentId: string): Promise<ShadowPaymentSummary | null>;
+  correctMethod(id: string, method: string, note?: string | null): Promise<ShadowPaymentSummary | null>;
 }
 
 export type ShadowPaymentsRepository = ShadowPaymentRepository;
@@ -84,6 +88,9 @@ export function shadowPaymentFromRow(row: Record<string, unknown>): ShadowPaymen
     createdAt: toIsoString(row.created_at ?? row.createdAt),
     promotedAt: (row.promoted_at ?? row.promotedAt) == null ? null : toIsoString(row.promoted_at ?? row.promotedAt),
     promotedPaymentId: (row.promoted_payment_id ?? row.promotedPaymentId) == null ? null : String(row.promoted_payment_id ?? row.promotedPaymentId),
+    methodCorrectedAt: (row.method_corrected_at ?? row.methodCorrectedAt) == null ? null : toIsoString(row.method_corrected_at ?? row.methodCorrectedAt),
+    methodCorrectedFrom: (row.method_corrected_from ?? row.methodCorrectedFrom) == null ? null : String(row.method_corrected_from ?? row.methodCorrectedFrom),
+    methodCorrectionNote: (row.method_correction_note ?? row.methodCorrectionNote) == null ? null : String(row.method_correction_note ?? row.methodCorrectionNote),
   };
 }
 

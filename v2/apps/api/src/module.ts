@@ -1,4 +1,4 @@
-import { Module, Controller, Get, Injectable, Post, Body, Headers, Param, Req, Sse, HttpCode, UnauthorizedException, BadRequestException, NotFoundException, ConflictException, InternalServerErrorException, OnModuleDestroy } from '@nestjs/common';
+import { Module, Controller, Get, Injectable, Patch, Post, Body, Headers, Param, Req, Sse, HttpCode, UnauthorizedException, BadRequestException, NotFoundException, ConflictException, InternalServerErrorException, OnModuleDestroy } from '@nestjs/common';
 import type { MessageEvent } from '@nestjs/common';
 import type { Observable } from 'rxjs';
 import { Pool } from 'pg';
@@ -136,6 +136,30 @@ function authorizeAdmin(authorization?: string) {
       throw new NotFoundException({ error: 'shadow-processing-disabled' });
     }
     return this.shadowPromotion.reconcile();
+  }
+  @Patch('shadow-payments/:id/method') async correctShadowPaymentMethod(@Param('id') id: string, @Body() body: unknown, @Headers('authorization') authorization?: string) {
+    authorizeAdmin(authorization);
+    if (process.env.CONFETTI_V2_LAGO_SHADOW_CORRECTION !== 'true' || process.env.NODE_ENV === 'production') {
+      throw new NotFoundException({ error: 'shadow-method-correction-disabled' });
+    }
+    const payload = (body && typeof body === 'object' && !Array.isArray(body)) ? body as Record<string, unknown> : {};
+    try {
+      return await this.shadowPromotion.correctMethod(id, payload.method, payload.note);
+    } catch (error) {
+      const failure = error as { code?: unknown; status?: unknown; statusCode?: unknown; message?: unknown };
+      const status = typeof failure?.status === 'number' ? failure.status : failure?.statusCode;
+      const message = typeof failure?.message === 'string' && failure.message ? failure.message : undefined;
+      if (status === 400 || failure?.code === 'invalid-method' || failure?.code === 'invalid-method-correction-note') {
+        throw new BadRequestException({ error: typeof failure?.code === 'string' ? failure.code : 'invalid-method', message: message ?? 'Shadow payment method must be mpesa or card.' });
+      }
+      if (status === 404 || failure?.code === 'shadow-payment-not-found') {
+        throw new NotFoundException({ error: 'shadow-payment-not-found', message: message ?? 'Shadow payment not found.' });
+      }
+      if (status === 409 || failure?.code === 'shadow-promotion-blocked' || failure?.code === 'shadow-promotion-conflict') {
+        throw new ConflictException({ error: typeof failure?.code === 'string' ? failure.code : 'shadow-promotion-conflict', message: message ?? 'Shadow payment method correction conflict.' });
+      }
+      throw error;
+    }
   }
   @Post('shadow-payments/:id/promote') @HttpCode(200) async promoteShadowPayment(@Param('id') id: string, @Headers('authorization') authorization?: string) {
     authorizeAdmin(authorization);

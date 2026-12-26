@@ -62,7 +62,7 @@ export class PostgresShadowPaymentRepository implements ShadowPaymentRepository 
     const result = await this.pool.query(
       `SELECT id, provider, provider_reference, status, method, amount_minor, currency,
               payer_label, organization_id, event_type, source_webhook_id, created_at,
-              promoted_at, promoted_payment_id
+              promoted_at, promoted_payment_id, method_corrected_at, method_corrected_from, method_correction_note
        FROM confetti_v2.shadow_payments
        WHERE id = $1`,
       [id],
@@ -78,8 +78,22 @@ export class PostgresShadowPaymentRepository implements ShadowPaymentRepository 
        WHERE id = $1
        RETURNING id, provider, provider_reference, status, method, amount_minor, currency,
                  payer_label, organization_id, event_type, source_webhook_id, created_at,
-                 promoted_at, promoted_payment_id`,
+                 promoted_at, promoted_payment_id, method_corrected_at, method_corrected_from, method_correction_note`,
       [id, paymentId],
+    );
+    const row = (result.rows ?? [])[0] as Record<string, unknown> | undefined;
+    return row ? shadowPaymentFromRow(row) : null;
+  }
+
+  async correctMethod(id: string, method: string, note?: string | null): Promise<ShadowPaymentSummary | null> {
+    const result = await this.pool.query(
+      `UPDATE confetti_v2.shadow_payments
+       SET method = $2, method_corrected_at = now(), method_corrected_from = method, method_correction_note = $3, updated_at = now()
+       WHERE id = $1 AND promoted_at IS NULL AND promoted_payment_id IS NULL
+       RETURNING id, provider, provider_reference, status, method, amount_minor, currency,
+                 payer_label, organization_id, event_type, source_webhook_id, created_at,
+                 promoted_at, promoted_payment_id, method_corrected_at, method_corrected_from, method_correction_note`,
+      [id, method, note ?? null],
     );
     const row = (result.rows ?? [])[0] as Record<string, unknown> | undefined;
     return row ? shadowPaymentFromRow(row) : null;
@@ -90,7 +104,7 @@ export class PostgresShadowPaymentRepository implements ShadowPaymentRepository 
     const result = await this.pool.query(
       `SELECT id, provider, provider_reference, status, method, amount_minor, currency,
               payer_label, organization_id, event_type, source_webhook_id, created_at,
-              promoted_at, promoted_payment_id
+              promoted_at, promoted_payment_id, method_corrected_at, method_corrected_from, method_correction_note
        FROM confetti_v2.shadow_payments
        ORDER BY created_at DESC, id DESC
        LIMIT $1`,
