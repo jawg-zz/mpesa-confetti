@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
+import { createSign, generateKeyPairSync } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -54,8 +55,27 @@ try {
   const webPort = await freePort();
   const apiBase = `http://127.0.0.1:${apiPort}/api`;
   const webBase = `http://127.0.0.1:${webPort}`;
+  const lagoKeys = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  const otherLagoKeys = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  const lagoPublicKeyB64 = Buffer.from(lagoKeys.publicKey, 'utf8').toString('base64');
+  function lagoToken(eventData, signingKey = lagoKeys.privateKey) {
+    const headerSegment = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' }), 'utf8').toString('base64url');
+    const payloadSegment = Buffer.from(JSON.stringify({ data: JSON.stringify(eventData) }), 'utf8').toString('base64url');
+    const signer = createSign('RSA-SHA256');
+    signer.update(`${headerSegment}.${payloadSegment}`, 'utf8');
+    signer.end();
+    return `${headerSegment}.${payloadSegment}.${signer.sign(signingKey).toString('base64url')}`;
+  }
   api = launch(process.execPath, ['apps/api/dist/main.js'], {
-    NODE_ENV: 'development', CONFETTI_BIND_HOST: '127.0.0.1', PORT: String(apiPort), CONFETTI_V2_ADMIN_TOKEN: token, CONFETTI_V2_STORAGE: 'memory', CONFETTI_V2_SANDBOX_SIMULATOR: 'true',
+    NODE_ENV: 'development', CONFETTI_BIND_HOST: '127.0.0.1', PORT: String(apiPort), CONFETTI_V2_ADMIN_TOKEN: token, CONFETTI_V2_STORAGE: 'memory', CONFETTI_V2_SANDBOX_SIMULATOR: 'true', CONFETTI_V2_LAGO_WEBHOOKS: 'true', CONFETTI_V2_LAGO_PUBLIC_KEY_B64: lagoPublicKeyB64,
   });
   web = launch(process.execPath, ['../../node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'], {}, path.join(root, 'apps/web'));
 
@@ -152,6 +172,44 @@ try {
   assert.equal(allowed.status, 200, 'configured local fixture bearer should authorize admin route');
   assert.deepEqual(await allowed.json(), { status: 'ok', service: 'confetti-v2-api' });
 
+  // Lago webhook inbox: a signed event is stored once, an identical
+  // redelivery is reported as a duplicate, a bad signature is 401, a
+  // missing raw body is 400, and stats sit behind the admin bearer.
+  // This milestone stores the event only; it creates no payment.
+  const lagoEvent = { lago_id: 'smoke-invoice-1', invoice: { number: 'INV-SMOKE-1', total_amount_cents: 500 } };
+  const lagoBody = JSON.stringify({ webhookType: 'invoice.created', data: JSON.stringify(lagoEvent) });
+  const lagoPost = (signature, body, uniqueKey) => {
+    const headers = { 'content-type': 'application/json', 'x-lago-signature': signature, 'x-lago-signature-algorithm': 'jwt' };
+    if (uniqueKey) headers['x-lago-unique-key'] = uniqueKey;
+    return fetch(`${apiBase}/webhooks/lago`, { method: 'POST', headers, body });
+  };
+  const validLagoResponse = await lagoPost(lagoToken(lagoEvent), lagoBody, 'smoke-lago-event-1');
+  assert.equal(validLagoResponse.status, 200, 'signed Lago webhook should be accepted');
+  assert.deepEqual(await validLagoResponse.json(), { ok: true });
+  const duplicateLagoResponse = await lagoPost(lagoToken(lagoEvent), lagoBody, 'smoke-lago-event-1');
+  assert.equal(duplicateLagoResponse.status, 200, 'redelivered Lago webhook should still return 200');
+  assert.deepEqual(await duplicateLagoResponse.json(), { ok: true, duplicate: true }, 'redelivery with the same unique key is a duplicate');
+  const derivedEvent = { lago_id: 'smoke-invoice-2', invoice: { number: 'INV-SMOKE-2', total_amount_cents: 700 } };
+  const derivedBody = JSON.stringify({ webhookType: 'invoice.created', data: JSON.stringify(derivedEvent) });
+  const derivedFirstResponse = await lagoPost(lagoToken(derivedEvent), derivedBody);
+  assert.equal(derivedFirstResponse.status, 200, 'signed Lago webhook without a unique key should be accepted');
+  assert.deepEqual(await derivedFirstResponse.json(), { ok: true });
+  const derivedDuplicateResponse = await lagoPost(lagoToken(derivedEvent), derivedBody);
+  assert.equal(derivedDuplicateResponse.status, 200);
+  assert.deepEqual(await derivedDuplicateResponse.json(), { ok: true, duplicate: true }, 'sha256-derived unique key dedupes a redelivery without X-Lago-Unique-Key');
+  const invalidLagoResponse = await lagoPost(lagoToken(lagoEvent, otherLagoKeys.privateKey), lagoBody, 'smoke-lago-invalid');
+  assert.equal(invalidLagoResponse.status, 401, 'Lago webhook signed with the wrong key must be rejected');
+  const missingRawResponse = await fetch(`${apiBase}/webhooks/lago`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-lago-signature': lagoToken(lagoEvent), 'x-lago-signature-algorithm': 'jwt' },
+  });
+  assert.equal(missingRawResponse.status, 400, 'Lago webhook without a raw body must be rejected');
+  const deniedInbox = await fetch(`${apiBase}/admin/webhook-inbox`);
+  assert.equal(deniedInbox.status, 401, 'webhook inbox stats must deny a missing bearer');
+  const inboxStatsResponse = await fetch(`${apiBase}/admin/webhook-inbox`, { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(inboxStatsResponse.status, 200, 'configured local fixture bearer should authorize webhook inbox stats');
+  assert.deepEqual(await inboxStatsResponse.json(), { total: 2, pending: 2 }, 'two distinct Lago events are stored once each and remain pending');
+
   const htmlResponse = await waitFor(webBase, web);
   const html = await htmlResponse.text();
   assert.match(html, /<div id="root"><\/div>/, 'built frontend entry HTML should contain the app mount');
@@ -166,7 +224,7 @@ try {
   const apiSource = await readFile(path.join(root, 'apps/api/src/module.ts'), 'utf8');
   assert.doesNotMatch(apiSource, /fetch\s*\(|axios|mpesa\.com|paystack|lago\.io/i, 'API has no payment-provider network client/integration');
   assert.match(apiSource, /CONFETTI_V2_SANDBOX_SIMULATOR/, 'simulator is explicit opt-in only');
-  console.log('Smoke check passed: API boot, explicit memory test adapter, durable repository contract, pending→failed→succeeded sandbox lifecycle, real SSE payment-events endpoint (HTTP 200, text/event-stream, succeeded payment event), auth boundaries, no provider network integration, and built frontend.');
+  console.log('Smoke check passed: API boot, explicit memory test adapter, durable repository contract, pending→failed→succeeded sandbox lifecycle, real SSE payment-events endpoint (HTTP 200, text/event-stream, succeeded payment event), auth boundaries, signature-verified Lago webhook inbox (200, duplicate handling via unique key and sha256 derivation, 401 invalid signature, 400 missing raw body, admin stats), no provider network integration, and built frontend.');
 } catch (error) {
   console.error(error);
   if (api?.output) console.error('API output:\n' + api.output);

@@ -1,4 +1,4 @@
-import { Module, Controller, Get, Injectable, Post, Body, Headers, Param, Sse, UnauthorizedException, BadRequestException, NotFoundException, ConflictException, OnModuleDestroy } from '@nestjs/common';
+import { Module, Controller, Get, Injectable, Post, Body, Headers, Param, Req, Sse, HttpCode, UnauthorizedException, BadRequestException, NotFoundException, ConflictException, InternalServerErrorException, OnModuleDestroy } from '@nestjs/common';
 import type { MessageEvent } from '@nestjs/common';
 import type { Observable } from 'rxjs';
 import { Pool } from 'pg';
@@ -9,8 +9,13 @@ import { MemoryPaymentRepository } from './payments/memory.repository';
 import { PostgresPaymentRepository } from './payments/postgres.repository';
 import { applyV2Migrations } from './payments/migrations';
 import type { PaymentRepository } from './payments/repository';
+import { deriveLagoUniqueKey, verifyLagoSignature } from './webhooks/lago-signature';
+import { MemoryWebhookInboxRepository } from './webhooks/memory.repository';
+import { PostgresWebhookInboxRepository } from './webhooks/postgres.repository';
+import type { WebhookInboxRepository } from './webhooks/repository';
 
 const PAYMENT_REPOSITORY = 'PAYMENT_REPOSITORY';
+const WEBHOOK_INBOX_REPOSITORY = 'WEBHOOK_INBOX_REPOSITORY';
 const memoryStorage = process.env.CONFETTI_V2_STORAGE === 'memory';
 if (!memoryStorage && !process.env.DATABASE_URL) throw new Error('DATABASE_URL is required unless the explicit local memory test adapter is selected.');
 if (memoryStorage && process.env.NODE_ENV === 'staging') throw new Error('The in-memory adapter is forbidden in staging; configure PostgreSQL.');
@@ -33,6 +38,31 @@ class PaymentsService implements OnModuleDestroy {
   }
   stream(): Observable<MessageEvent> { return this.events.stream(); }
   async onModuleDestroy() { await pool?.end(); }
+}
+
+@Injectable()
+class WebhookInboxService {
+  constructor(private readonly inbox: WebhookInboxRepository) {}
+  enqueue(input: Parameters<WebhookInboxRepository['enqueue']>[0]) { return this.inbox.enqueue(input); }
+  stats() { return this.inbox.stats(); }
+}
+
+function webhookTypeFrom(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  for (const field of ['webhookType', 'webhook_type', 'type', 'eventType', 'event_type']) {
+    const candidate = record[field];
+    if (typeof candidate === 'string' && candidate.trim()) return candidate;
+  }
+  return null;
+}
+
+function rawBodyFromRequest(request: { rawBody?: Buffer | string; body?: unknown }): Buffer | string | null {
+  if (Buffer.isBuffer(request?.rawBody) && request.rawBody.length > 0) return request.rawBody;
+  if (typeof request?.rawBody === 'string' && request.rawBody.length > 0) return request.rawBody;
+  if (Buffer.isBuffer(request?.body) && request.body.length > 0) return request.body;
+  if (typeof request?.body === 'string' && request.body.length > 0) return request.body;
+  return null;
 }
 
 function authorizeAdmin(authorization?: string) {
@@ -67,9 +97,50 @@ function authorizeAdmin(authorization?: string) {
   }
 }
 @Controller('admin') class AdminController {
+  constructor(private readonly webhookInbox: WebhookInboxService) {}
   @Get('status') status(@Headers('authorization') authorization?: string) {
     authorizeAdmin(authorization);
     return { status: 'ok', service: 'confetti-v2-api' };
+  }
+  @Get('webhook-inbox') webhookInboxStats(@Headers('authorization') authorization?: string) {
+    authorizeAdmin(authorization);
+    return this.webhookInbox.stats();
+  }
+}
+// Lago headers: X-Lago-Signature, X-Lago-Signature-Algorithm (default jwt), X-Lago-Unique-Key.
+@Controller('webhooks') class LagoWebhookController {
+  constructor(private readonly webhookInbox: WebhookInboxService) {}
+  @Post('lago') @HttpCode(200) async lago(
+    @Req() request: { rawBody?: Buffer | string; body?: unknown },
+    @Headers('x-lago-signature') signature?: string,
+    @Headers('x-lago-signature-algorithm') signatureAlgorithm?: string,
+    @Headers('x-lago-unique-key') uniqueKeyHeader?: string,
+  ) {
+    if (process.env.CONFETTI_V2_LAGO_WEBHOOKS !== 'true' || process.env.NODE_ENV === 'production') {
+      throw new NotFoundException({ error: 'lago-webhooks-disabled' });
+    }
+    const rawBody = rawBodyFromRequest(request);
+    if (!rawBody) throw new BadRequestException({ error: 'missing-raw-body', message: 'A raw webhook body is required.' });
+    const algorithm = String(signatureAlgorithm ?? 'jwt').trim().toLowerCase() || 'jwt';
+    if (algorithm !== 'jwt') throw new UnauthorizedException({ error: 'invalid-lago-signature', message: 'Invalid Lago webhook signature.' });
+    const publicKeyB64 = process.env.CONFETTI_V2_LAGO_PUBLIC_KEY_B64;
+    if (!publicKeyB64) throw new UnauthorizedException({ error: 'invalid-lago-signature', message: 'Invalid Lago webhook signature.' });
+    const decodedPublicKey = Buffer.from(publicKeyB64, 'base64').toString('utf8');
+    const publicKey = decodedPublicKey.includes('-----BEGIN') ? decodedPublicKey : publicKeyB64;
+    const event = verifyLagoSignature(signature, publicKey);
+    if (event === null) throw new UnauthorizedException({ error: 'invalid-lago-signature', message: 'Invalid Lago webhook signature.' });
+    const rawText = Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : String(rawBody);
+    let webhookType: string | null = null;
+    try { webhookType = webhookTypeFrom(JSON.parse(rawText) as unknown); } catch { webhookType = null; }
+    if (!webhookType) webhookType = webhookTypeFrom(event);
+    const uniqueKey = typeof uniqueKeyHeader === 'string' && uniqueKeyHeader.trim() ? uniqueKeyHeader.trim() : deriveLagoUniqueKey(rawText);
+    const payload = event !== null && typeof event === 'object' ? event : { data: event };
+    try {
+      const result = await this.webhookInbox.enqueue({ provider: 'lago', uniqueKey, webhookType, payload });
+      return result.duplicate ? { ok: true, duplicate: true } : { ok: true };
+    } catch {
+      throw new InternalServerErrorException({ error: 'webhook-store-failed', message: 'Failed to store the Lago webhook.' });
+    }
   }
 }
 
@@ -80,6 +151,13 @@ const migrationProvider = {
     return true;
   },
 };
+const webhookInboxRepositoryProvider = {
+  provide: WEBHOOK_INBOX_REPOSITORY,
+  useFactory: (_migrationsReady: boolean): WebhookInboxRepository => memoryStorage
+    ? new MemoryWebhookInboxRepository()
+    : new PostgresWebhookInboxRepository(pool!),
+  inject: ['V2_MIGRATIONS_READY'],
+};
 const repositoryProvider = {
   provide: PAYMENT_REPOSITORY,
   useFactory: (_migrationsReady: boolean): PaymentRepository => memoryStorage
@@ -88,6 +166,6 @@ const repositoryProvider = {
   inject: ['V2_MIGRATIONS_READY'],
 };
 @Module({
-  controllers: [HealthController, PaymentsController, AdminController],
-  providers: [repositoryProvider, migrationProvider, PaymentEvents, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }],
+  controllers: [HealthController, PaymentsController, AdminController, LagoWebhookController],
+  providers: [repositoryProvider, webhookInboxRepositoryProvider, migrationProvider, PaymentEvents, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }, { provide: WebhookInboxService, useFactory: (repo: WebhookInboxRepository) => new WebhookInboxService(repo), inject: [WEBHOOK_INBOX_REPOSITORY] }],
 }) export class AppModule {}

@@ -4,7 +4,7 @@ import { AppModule } from './module';
 
 async function bootstrap() {
   if (process.env.NODE_ENV === 'production') throw new Error('Confetti v2 foundation is development-only; production startup is intentionally disabled.');
-  const app = await NestFactory.create(AppModule, { logger: ['error', 'warn', 'log'] });
+  const app = await NestFactory.create(AppModule, { logger: ['error', 'warn', 'log'], rawBody: true });
   app.setGlobalPrefix('api');
   // Development server is loopback-only by default. Explicit opt-in is required to bind wider.
   const host = process.env.CONFETTI_BIND_HOST || '127.0.0.1';

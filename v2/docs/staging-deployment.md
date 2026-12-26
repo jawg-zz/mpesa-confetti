@@ -8,7 +8,7 @@ This is an isolated staging recipe for the `v2/` workspace. It does not modify t
 - Staging-only `CONFETTI_V2_ADMIN_TOKEN` and `CONFETTI_V2_DB_PASSWORD` values. Compose refuses to start without them. Do not use production credentials. For local staging, copy `deploy/.env.example` to `deploy/.env` and replace both placeholders with unique long random values (for example, `openssl rand -hex 32`; hex is convenient for the database password used in `DATABASE_URL`). `.env` is ignored by the v2 Docker build context.
 - Optional `CONFETTI_V2_WEB_PORT` (defaults to `8080`). The browser-facing app and API health route are served on that port, at `/` and `/api/health` respectively.
 
-Compose starts a private PostgreSQL 16 service with a named v2 staging volume, waits for `pg_isready`, then starts the API. The API connects using `DATABASE_URL`, applies the idempotent additive `database/migrations/001_v2_foundation.sql` migration at startup, and records its version in `confetti_v2.schema_migrations`. Only objects in the `confetti_v2` schema are created; no legacy table is changed. The API binds `0.0.0.0:4101` inside Compose, not on the host. Health checks gate web startup.
+Compose starts a private PostgreSQL 16 service with a named v2 staging volume, waits for `pg_isready`, then starts the API. The API connects using `DATABASE_URL`, applies the idempotent additive `database/migrations/001_v2_foundation.sql` and `database/migrations/002_webhook_inbox.sql` migrations at startup, in order, and records both versions (`001_v2_foundation` and `002_webhook_inbox`) in `confetti_v2.schema_migrations`. Only objects in the `confetti_v2` schema are created; no legacy table is changed. The API binds `0.0.0.0:4101` inside Compose, not on the host. Health checks gate web startup.
 
 ## Build and run
 
@@ -35,6 +35,70 @@ Content-Type: application/json
 ```
 
 `status` may be `succeeded` or `failed`; every v2 payment draft returns `isSimulated: true`, and the simulator only writes a chosen local state transition to the v2 database. It does not initiate or verify a payment, and it does not call M-Pesa, Paystack, Lago, or any other payment/billing provider. It is not a real payment flow or a payment-provider integration. The route returns 404 unless its explicit staging/development flag is enabled and is always disabled in production mode. The staging admin secret is required for simulation.
+
+### Lago webhook inbox (signature-verified, storage only)
+
+`POST /api/webhooks/lago` is a durable, signature-verified inbox
+foundation for Lago webhooks. It stores verified events in
+`confetti_v2.webhook_inbox` (via `002_webhook_inbox.sql`) and does
+**not** match payments, call any provider, create payments, or produce
+SSE payment events. Payment processing is not implemented yet: no
+code in this milestone turns a Lago webhook into a payment, invoice,
+subscription, or payment-status change, and a stored webhook must not
+be treated as proof of funds received.
+
+The endpoint is enabled only when `CONFETTI_V2_LAGO_WEBHOOKS === "true"`
+and `NODE_ENV !== "production"`; otherwise it returns 404. The Compose
+staging recipe passes the flag and the public key through from the
+environment:
+
+- `CONFETTI_V2_LAGO_WEBHOOKS` — set to `"true"` to enable the endpoint
+  (Compose default: `false`).
+- `CONFETTI_V2_LAGO_PUBLIC_KEY_B64` — base64-encoded PEM public key
+  used to verify Lago RS256 JWT signatures. For example, base64-encode
+  the PEM text of the public key Lago publishes for the environment
+  before deployment.
+
+Requests must carry the raw JSON body (the API captures the raw body
+in `apps/api/src/main.ts`; a missing raw body returns 400) and:
+
+- `X-Lago-Signature` — the Lago JWT. Verification is RS256 over
+  `base64url(header) + "." + base64url(payload)` using Node crypto; the
+  `payload.data` claim is a JSON string and is parsed to obtain the
+  decoded event. Missing, malformed, wrong-algorithm, or tampered
+  signatures return 401.
+- `X-Lago-Signature-Algorithm` — defaults to `jwt` when absent; any
+  other value is rejected with 401.
+- `X-Lago-Unique-Key` — optional idempotency key. When it is absent,
+  a sha256-based unique key is derived from the raw body.
+
+A verified event is stored once with provider `lago` (the decoded
+event is the stored `payload`; `webhook_type` is taken from the
+envelope or event when present). The first delivery returns
+`200 {"ok":true}`; a redelivery with the same `(provider, unique_key)`
+returns `200 {"ok":true,"duplicate":true}` and stores nothing new.
+Store failures return 500. Rows start unprocessed (`processed_at`
+and `locked_at` are null); a later, separately reviewed processing
+step would claim and process pending rows — that step does not exist
+yet.
+
+`GET /api/admin/webhook-inbox` returns inbox stats
+(`{"total": <number>, "pending": <number>}`, where pending counts
+rows with `processed_at IS NULL`) behind the same
+`CONFETTI_V2_ADMIN_TOKEN` bearer as the other admin routes.
+
+Privacy and retention caveat: the inbox stores the full decoded
+webhook payload, which may contain customer, invoice, or billing
+identifiers and other personal data. Treat the staging database as
+sensitive, do not copy webhook payloads into tickets, logs, or the
+browser, and do not expose the admin stats beyond operators who
+already hold the admin bearer. There is currently no retention,
+redaction, or deletion job: rows accumulate until an operator
+explicitly reviews and purges them, so define and enforce a
+staging retention window (and a secure disposal process for the
+database volume) before sending anything beyond synthetic test
+events to this endpoint. Do not send production Lago webhooks to
+staging.
 
 ### Live payment updates
 
@@ -64,4 +128,4 @@ This leaves the named staging database volume in place. Removing it is destructi
 
 ## Staging-only limitations and no cutover
 
-This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider verification, webhook/signature flow, production authentication/session design, TLS/ingress, rate limiting, production secret manager, or operational approval. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use.
+This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider payment verification or payment processing: the Lago webhook inbox above only verifies signatures and stores events durably, and payment processing is not implemented yet. There is also no production authentication/session design, TLS/ingress, rate limiting, production secret manager, or operational approval. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use.
