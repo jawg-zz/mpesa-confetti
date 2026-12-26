@@ -7,6 +7,7 @@ import { hasValidBearer } from './auth/bearer';
 import { AccessAttemptLimiter, SHARED_ACCESS_LIMITER, accessClientKey, accessRateLimiterBackend, type AccessAttemptRequestLike, type SharedAccessLimiter } from './auth/access-attempt-limiter';
 import { createSharedAccessLimiter } from './auth/postgres-access-limiter';
 import { ReadAccessGuard, buildClearedReadAccessCookie, buildReadAccessCookie, getReadToken, matchesReadToken, type AccessResponseLike } from './auth/read-access.guard';
+import { DEFAULT_TRUSTED_PROXY_HOPS, TRUSTED_PROXY_HOPS_TOKEN, resolveTrustedProxyHops } from './auth/trusted-proxy';
 import { PaymentEvents } from './payments/events';
 import { MemoryPaymentRepository } from './payments/memory.repository';
 import { PostgresPaymentRepository } from './payments/postgres.repository';
@@ -30,6 +31,9 @@ const memoryStorage = process.env.CONFETTI_V2_STORAGE === 'memory';
 if (!memoryStorage && !process.env.DATABASE_URL) throw new Error('DATABASE_URL is required unless the explicit local memory test adapter is selected.');
 if (memoryStorage && process.env.NODE_ENV === 'staging') throw new Error('The in-memory adapter is forbidden in staging; configure PostgreSQL.');
 const pool = memoryStorage ? null : new Pool({ connectionString: process.env.DATABASE_URL });
+// Single resolved trusted-proxy hop count shared by ReadAccessGuard,
+// AccessController, and GET /api/health (see auth/trusted-proxy.ts).
+const trustedProxyHops = resolveTrustedProxyHops();
 
 @Injectable()
 class PaymentsService implements OnModuleDestroy {
@@ -85,11 +89,11 @@ function authorizeAdmin(authorization?: string) {
 }
 
 @Controller('access') export class AccessController {
-  constructor(@Inject(SHARED_ACCESS_LIMITER) private readonly accessAttemptLimiter: SharedAccessLimiter | AccessAttemptLimiter) {}
+  constructor(@Inject(SHARED_ACCESS_LIMITER) private readonly accessAttemptLimiter: SharedAccessLimiter | AccessAttemptLimiter, @Inject(TRUSTED_PROXY_HOPS_TOKEN) private readonly trustedProxyHops: number = DEFAULT_TRUSTED_PROXY_HOPS) {}
   @Post() @HttpCode(200) async access(@Body() body: unknown, @Req() request: AccessAttemptRequestLike, @Res({ passthrough: true }) response: AccessResponseLike): Promise<{ required: boolean; unlocked: boolean }> {
     const expected = getReadToken();
     if (!expected) return { required: false, unlocked: true };
-    const attempt = await this.accessAttemptLimiter.tryAcquire(accessClientKey(request));
+    const attempt = await this.accessAttemptLimiter.tryAcquire(accessClientKey(request, this.trustedProxyHops));
     if (!attempt.allowed) {
       response.setHeader('Retry-After', String(attempt.retryAfterSeconds));
       throw new HttpException({ error: 'access-rate-limited', message: 'Too many access attempts. Try again later.' }, 429);
@@ -108,12 +112,12 @@ function authorizeAdmin(authorization?: string) {
   }
 }
 @Controller('health') export class HealthController {
-  constructor(@Inject(SHARED_ACCESS_LIMITER) private readonly sharedAccessLimiter?: SharedAccessLimiter | AccessAttemptLimiter) {}
-  @Get() health() { return { status: 'ok', mode: 'development', rateLimiter: accessRateLimiterBackend(this.sharedAccessLimiter, memoryStorage ? 'memory' : 'postgres') }; }
+  constructor(@Inject(SHARED_ACCESS_LIMITER) private readonly sharedAccessLimiter?: SharedAccessLimiter | AccessAttemptLimiter, @Inject(TRUSTED_PROXY_HOPS_TOKEN) private readonly trustedProxyHops: number = DEFAULT_TRUSTED_PROXY_HOPS) {}
+  @Get() health() { return { status: 'ok', mode: 'development', rateLimiter: accessRateLimiterBackend(this.sharedAccessLimiter, memoryStorage ? 'memory' : 'postgres'), trustProxyHops: this.trustedProxyHops }; }
 }
 @UseGuards(ReadAccessGuard)
 @Controller('payments') class PaymentsController {
-  constructor(private readonly payments: PaymentsService) {}
+  constructor(@Inject(PaymentsService) private readonly payments: PaymentsService) {}
   @Get() list() { return this.payments.list(); }
   @Sse('events') events(): Observable<MessageEvent> {
     if (!this.payments.hasCapacity()) throw new ServiceUnavailableException({ error: 'sse-capacity' });
@@ -142,7 +146,7 @@ function authorizeAdmin(authorization?: string) {
   }
 }
 @Controller('admin') class AdminController {
-  constructor(private readonly webhookInbox: WebhookInboxService, private readonly shadowPayments: ShadowPaymentsService, private readonly shadowPromotion: ShadowPromotionService) {}
+  constructor(@Inject(WebhookInboxService) private readonly webhookInbox: WebhookInboxService, @Inject(ShadowPaymentsService) private readonly shadowPayments: ShadowPaymentsService, @Inject(ShadowPromotionService) private readonly shadowPromotion: ShadowPromotionService) {}
   @Get('status') status(@Headers('authorization') authorization?: string) {
     authorizeAdmin(authorization);
     return { status: 'ok', service: 'confetti-v2-api' };
@@ -220,7 +224,7 @@ function authorizeAdmin(authorization?: string) {
 // Lago headers: X-Lago-Signature, X-Lago-Signature-Algorithm (default jwt), X-Lago-Unique-Key
 // (accepted for compatibility but unsigned, so ignored for type/payload/dedupe).
 @Controller('webhooks') class LagoWebhookController {
-  constructor(private readonly webhookInbox: WebhookInboxService) {}
+  constructor(@Inject(WebhookInboxService) private readonly webhookInbox: WebhookInboxService) {}
   @Post('lago') @HttpCode(200) async lago(
     @Req() request: { rawBody?: Buffer | string; body?: unknown },
     @Headers('x-lago-signature') signature?: string,
@@ -319,5 +323,5 @@ const sharedAccessLimiterProvider = {
 };
 @Module({
   controllers: [HealthController, AccessController, PaymentsController, AdminController, LagoWebhookController],
-  providers: [sharedAccessLimiterProvider, repositoryProvider, webhookInboxRepositoryProvider, shadowPaymentRepositoryProvider, migrationProvider, PaymentEvents, { provide: ReadAccessGuard, useFactory: (accessAttemptLimiter: SharedAccessLimiter) => new ReadAccessGuard(accessAttemptLimiter), inject: [SHARED_ACCESS_LIMITER] }, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }, { provide: WebhookInboxService, useFactory: (repo: WebhookInboxRepository) => new WebhookInboxService(repo), inject: [WEBHOOK_INBOX_REPOSITORY] }, { provide: ShadowPaymentsService, useFactory: (inbox: WebhookInboxRepository, shadows: ShadowPaymentRepository) => new ShadowPaymentsService(inbox, shadows), inject: [WEBHOOK_INBOX_REPOSITORY, SHADOW_PAYMENT_REPOSITORY] }, { provide: ShadowPromotionService, useFactory: (shadows: ShadowPaymentRepository, payments: PaymentRepository) => new ShadowPromotionService(shadows, payments), inject: [SHADOW_PAYMENT_REPOSITORY, PAYMENT_REPOSITORY] }, { provide: ShadowProcessingWorker, useFactory: (shadowPayments: ShadowPaymentsService) => new ShadowProcessingWorker(shadowPayments), inject: [ShadowPaymentsService] }],
+  providers: [sharedAccessLimiterProvider, repositoryProvider, webhookInboxRepositoryProvider, shadowPaymentRepositoryProvider, migrationProvider, PaymentEvents, { provide: TRUSTED_PROXY_HOPS_TOKEN, useValue: trustedProxyHops }, { provide: ReadAccessGuard, useFactory: (accessAttemptLimiter: SharedAccessLimiter, trustedHops: number) => new ReadAccessGuard(accessAttemptLimiter, trustedHops), inject: [SHARED_ACCESS_LIMITER, TRUSTED_PROXY_HOPS_TOKEN] }, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }, { provide: WebhookInboxService, useFactory: (repo: WebhookInboxRepository) => new WebhookInboxService(repo), inject: [WEBHOOK_INBOX_REPOSITORY] }, { provide: ShadowPaymentsService, useFactory: (inbox: WebhookInboxRepository, shadows: ShadowPaymentRepository) => new ShadowPaymentsService(inbox, shadows), inject: [WEBHOOK_INBOX_REPOSITORY, SHADOW_PAYMENT_REPOSITORY] }, { provide: ShadowPromotionService, useFactory: (shadows: ShadowPaymentRepository, payments: PaymentRepository) => new ShadowPromotionService(shadows, payments), inject: [SHADOW_PAYMENT_REPOSITORY, PAYMENT_REPOSITORY] }, { provide: ShadowProcessingWorker, useFactory: (shadowPayments: ShadowPaymentsService) => new ShadowProcessingWorker(shadowPayments), inject: [ShadowPaymentsService] }],
 }) export class AppModule {}

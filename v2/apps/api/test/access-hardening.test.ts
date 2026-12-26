@@ -9,6 +9,7 @@ import { ACCESS_ATTEMPT_MAX_ATTEMPTS, ACCESS_ATTEMPT_MAX_TRACKED_KEYS, ACCESS_AT
 // adapter; the dynamic import below only happens inside the controller
 // test, after this is set. Static imports in this file do not load it.
 if (!process.env.CONFETTI_V2_STORAGE) process.env.CONFETTI_V2_STORAGE = 'memory';
+if (!process.env.CONFETTI_V2_TRUST_PROXY_HOPS) process.env.CONFETTI_V2_TRUST_PROXY_HOPS = '1';
 
 const LONG_READ_TOKEN = 'read-token-for-tests-0123456789-ab';
 const LONG_ADMIN_TOKEN = 'admin-token-for-tests-0123456789-a';
@@ -351,19 +352,19 @@ describe('startup and frontend wiring', () => {
     const moduleSource = await readFile(new URL('../src/module.ts', import.meta.url), 'utf8');
     assert.match(moduleSource, /constructor\(@Inject\(SHARED_ACCESS_LIMITER\) private readonly accessAttemptLimiter: SharedAccessLimiter/);
     assert.match(moduleSource, /async access\(/);
-    assert.match(moduleSource, /await this\.accessAttemptLimiter\.tryAcquire\(accessClientKey\(request\)\)/);
+    assert.match(moduleSource, /await this\.accessAttemptLimiter\.tryAcquire\(accessClientKey\(request, this\.trustedProxyHops\)\)/);
     assert.match(moduleSource, /provide:\s*SHARED_ACCESS_LIMITER/);
     assert.match(moduleSource, /createSharedAccessLimiter\(pool, memoryStorage\)/);
     assert.match(moduleSource, /access-rate-limited/);
     assert.match(moduleSource, /rateLimiter:/);
     // ReadAccessGuard is wired to the same shared limiter singleton.
-    assert.match(moduleSource, /provide:\s*ReadAccessGuard[^}]*inject:\s*\[\s*SHARED_ACCESS_LIMITER\s*\]/);
-    assert.match(moduleSource, /new ReadAccessGuard\(accessAttemptLimiter\)/);
+    assert.match(moduleSource, /provide:\s*ReadAccessGuard[^}]*inject:\s*\[\s*SHARED_ACCESS_LIMITER[^\]]*\]/);
+    assert.match(moduleSource, /new ReadAccessGuard\(accessAttemptLimiter, trustedHops\)/);
 
     const guardSource = await readFile(new URL('../src/auth/read-access.guard.ts', import.meta.url), 'utf8');
     assert.match(guardSource, /async canActivate\(/);
     assert.match(guardSource, /constructor\([\s\S]*?private readonly accessAttemptLimiter: SharedAccessLimiter \| AccessAttemptLimiter/);
-    assert.match(guardSource, /tryAcquire\(`read:\$\{accessClientKey\(request\)\}`\)/);
+    assert.match(guardSource, /tryAcquire\(`read:\$\{accessClientKey\(request, this\.trustedProxyHops\)\}`\)/);
     const validCheckAt = guardSource.indexOf('if (hasValidReadAccess(request, expected)) return true;');
     const limiterAt = guardSource.indexOf('this.accessAttemptLimiter.tryAcquire');
     assert.ok(validCheckAt > -1 && limiterAt > -1 && validCheckAt < limiterAt, 'guard must validate credentials before consuming a limiter slot');

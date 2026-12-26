@@ -34,25 +34,41 @@ export interface AccessAttemptRequestLike {
 }
 
 /**
- * Client key for access attempts: the LAST non-empty X-Forwarded-For
- * entry when present, otherwise request.ip, otherwise the socket
- * remote address. Earlier entries are client-controlled and can be
- * spoofed to evade limits; the last entry is the hop appended by the
- * trusted Nginx proxy (`$proxy_add_x_forwarded_for`). That trust is
- * only valid when the API is reachable solely through a trusted
- * proxy / real-IP setup that strips or appends X-Forwarded-For (see
- * docs/staging-deployment.md) — a directly reachable API must not
- * trust the header at all.
+ * Client key for access attempts under an explicit trusted-proxy
+ * configuration (`trustedHops`, from CONFETTI_V2_TRUST_PROXY_HOPS;
+ * see auth/trusted-proxy.ts):
+ *
+ * - `trustedHops > 0`: select the trustedHops-th non-empty entry from
+ *   the END of the combined X-Forwarded-For chain (1 = last entry, as
+ *   historically). Entries before that point are client-controlled
+ *   and can be spoofed, so they are not trusted. If the chain has
+ *   fewer non-empty entries than `trustedHops`, fall back to
+ *   request.ip / socket rather than guessing an earlier entry.
+ * - `trustedHops = 0`: ignore X-Forwarded-For completely and use
+ *   request.ip, then the socket/connection remote address. This is
+ *   the only safe setting when the API is directly exposed.
+ *
+ * The default of 1 keeps existing callers/tests behaving identically
+ * (staging Nginx appends exactly one hop via
+ * `$proxy_add_x_forwarded_for`). That trust is only valid when the
+ * API is reachable solely through the configured trusted proxies
+ * (see docs/staging-deployment.md).
  */
-export function accessClientKey(request?: AccessAttemptRequestLike | null): string {
-  const forwarded = request?.headers?.['x-forwarded-for'] ?? request?.headers?.['X-Forwarded-For'];
-  const values = Array.isArray(forwarded) ? forwarded : forwarded ? [forwarded] : [];
-  for (let i = values.length - 1; i >= 0; i -= 1) {
-    const parts = values[i]?.split(',') ?? [];
-    for (let j = parts.length - 1; j >= 0; j -= 1) {
-      const last = parts[j]?.trim();
-      if (last) return last;
+export function accessClientKey(request?: AccessAttemptRequestLike | null, trustedHops = 1): string {
+  const hops = Math.floor(trustedHops);
+  if (Number.isFinite(hops) && hops > 0) {
+    const forwarded = request?.headers?.['x-forwarded-for'] ?? request?.headers?.['X-Forwarded-For'];
+    const values = Array.isArray(forwarded) ? forwarded : forwarded ? [forwarded] : [];
+    const chain: string[] = [];
+    for (const value of values) {
+      for (const part of value?.split(',') ?? []) {
+        const entry = part?.trim();
+        if (entry) chain.push(entry);
+      }
     }
+    if (chain.length >= hops) return chain[chain.length - hops];
+    // Shorter chain than the configured trust: do not guess which
+    // entry (if any) is trustworthy; fall through to ip/socket.
   }
   if (request?.ip?.trim()) return request.ip.trim();
   return request?.socket?.remoteAddress?.trim() || request?.connection?.remoteAddress?.trim() || 'unknown';

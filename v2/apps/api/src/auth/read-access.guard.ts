@@ -1,5 +1,6 @@
 import { HttpException, Inject, Injectable, UnauthorizedException, type CanActivate, type ExecutionContext } from '@nestjs/common';
 import { AccessAttemptLimiter, MemorySharedAccessLimiter, SHARED_ACCESS_LIMITER, accessClientKey, type SharedAccessLimiter } from './access-attempt-limiter';
+import { DEFAULT_TRUSTED_PROXY_HOPS, TRUSTED_PROXY_HOPS_TOKEN } from './trusted-proxy';
 import { createHash, timingSafeEqual } from 'node:crypto';
 
 /** Structural request/response shapes — avoids a dependency on @types/express. */
@@ -140,6 +141,8 @@ export class ReadAccessGuard implements CanActivate {
   constructor(
     @Inject(SHARED_ACCESS_LIMITER)
     private readonly accessAttemptLimiter: SharedAccessLimiter | AccessAttemptLimiter = new MemorySharedAccessLimiter(),
+    @Inject(TRUSTED_PROXY_HOPS_TOKEN)
+    private readonly trustedProxyHops: number = DEFAULT_TRUSTED_PROXY_HOPS,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -150,7 +153,7 @@ export class ReadAccessGuard implements CanActivate {
     // so a valid token is never blocked by prior failed attempts (and
     // never consumes one).
     if (hasValidReadAccess(request, expected)) return true;
-    const attempt = await this.accessAttemptLimiter.tryAcquire(`read:${accessClientKey(request)}`);
+    const attempt = await this.accessAttemptLimiter.tryAcquire(`read:${accessClientKey(request, this.trustedProxyHops)}`);
     if (!attempt.allowed) {
       const http = context.switchToHttp();
       const response = typeof http.getResponse === 'function' ? http.getResponse<ReadAccessResponseLike>() : undefined;

@@ -7,6 +7,7 @@ This is an isolated staging recipe for the `v2/` workspace. It does not modify t
 - Docker Engine with the Compose v2 plugin.
 - Staging-only `CONFETTI_V2_ADMIN_TOKEN` and `CONFETTI_V2_DB_PASSWORD` values. Compose refuses to start without them. Do not use production credentials. For local staging, copy `deploy/.env.example` to `deploy/.env` and replace both placeholders with unique long random values (for example, `openssl rand -hex 32`; hex is convenient for the database password used in `DATABASE_URL`). `.env` is ignored by the v2 Docker build context.
 - Optional `CONFETTI_V2_WEB_PORT` (defaults to `8080`). The browser-facing app and API health route are served on that port, at `/` and `/api/health` respectively.
+- Optional `CONFETTI_V2_TRUST_PROXY_HOPS` (integer `0..5`, Compose default `1`): how many trusted proxy hops to trust in `X-Forwarded-For` when deriving the rate-limit client key. Staging Nginx is the one trusted hop and the API stays unexposed (`expose` only). See the trusted-proxy note under access-attempt rate limiting below.
 
 Compose starts a private PostgreSQL 16 service with a named v2 staging volume, waits for `pg_isready`, then starts the API. The API connects using `DATABASE_URL`, applies the idempotent additive `database/migrations/001_v2_foundation.sql`, `database/migrations/002_webhook_inbox.sql`, `database/migrations/003_shadow_payments.sql`, `database/migrations/004_shadow_promotion.sql`, `database/migrations/005_shadow_method_correction.sql`, and `database/migrations/006_access_rate_limits.sql` migrations at startup, in order, and records all six versions (`001_v2_foundation`, `002_webhook_inbox`, `003_shadow_payments`, `004_shadow_promotion`, `005_shadow_method_correction`, and `006_access_rate_limits`) in `confetti_v2.schema_migrations`. Only objects in the `confetti_v2` schema are created; no legacy table is changed. The API binds `0.0.0.0:4101` inside Compose, not on the host. Health checks gate web startup.
 
@@ -564,13 +565,21 @@ Access-attempt rate limiting:
   key `read:<clientKey>`, so direct token guessing against
   `GET`/`POST /api/payments*` (including the SSE route) cannot bypass
   the limiter by avoiding `/api/access`, and the two keyspaces do
-  not consume each other's slots. The client key is the **last**
-  non-empty `X-Forwarded-For` entry when present — the hop appended
-  by the trusted Nginx proxy (`$proxy_add_x_forwarded_for`) — falling
-  back to `request.ip` and then the socket remote address. Earlier
+  not consume each other's slots. The client key is derived under an
+  explicit trusted-proxy configuration, `CONFETTI_V2_TRUST_PROXY_HOPS`
+  (integer `0..5`, default `1`; malformed values fail API startup, and
+  production must set it explicitly): with hops `N > 0` it is the
+  N-th non-empty `X-Forwarded-For` entry from the **end** of the
+  combined chain — with the default `1` that is the **last** entry, the
+  hop appended by the trusted Nginx proxy
+  (`$proxy_add_x_forwarded_for`) — falling back to `request.ip` and
+  then the socket remote address when the chain has fewer entries
+  than `N` (no guessing). With hops `0`, `X-Forwarded-For` is ignored
+  completely and `request.ip`/socket is always used; that is the only
+  safe setting for a directly exposed API. Earlier
   `X-Forwarded-For` entries are client-controlled and must not be
-  trusted. When no read token is configured the limiter is skipped
-  entirely (open access, unchanged).
+  trusted beyond the configured hops. When no read token is
+  configured the limiter is skipped entirely (open access, unchanged).
 - Once a client exceeds the window, further `POST /api/access`
   attempts and further unauthenticated payments-route attempts
   return `429 {"error":"access-rate-limited","message":"Too many access attempts. Try again later."}`
@@ -612,15 +621,21 @@ Access-attempt rate limiting:
   Counters are shared by all replicas and persist across API restarts
   until their window expires/is pruned — each replica no longer gets
   its own 10 attempts. `GET /api/health` exposes the active backend
-  as `rateLimiter: "postgres" | "memory"` for live verification
+  as `rateLimiter: "postgres" | "memory"` and the resolved
+  `trustProxyHops` number for live verification
   (staging/PostgreSQL shows `"postgres"`; the explicit local memory
-  adapter shows `"memory"`). This shared DB limiter does **not**
+  adapter shows `"memory"`; staging Compose defaults
+  `trustProxyHops` to `1`). This shared DB limiter does **not**
   replace trusted-proxy / real-IP handling: production still needs a
   trusted-proxy / real-IP setup where the API is reachable only
   through a trusted proxy that strips any client-supplied
   `X-Forwarded-For` and appends the real client address (as the
-  staging Nginx `$proxy_add_x_forwarded_for` does), and only that
-  last appended hop is trusted as the client key. If a client can
+  staging Nginx `$proxy_add_x_forwarded_for` does), and only the
+  configured trusted hops from the end of the chain are trusted as
+  the client key. Production additionally needs TLS at the ingress
+  with the API reachable only from that ingress, hops set explicitly,
+  and `0` (no `X-Forwarded-For` trust) if the API is ever directly
+  exposed. If a client can
   reach the API directly it can forge the whole header, so direct
   access must be prevented (network isolation / proxy-only ingress)
   and upstream proxies must not pass through a client-supplied
@@ -720,4 +735,4 @@ This leaves the named staging database volume in place. Removing it is destructi
 
 ## Staging-only limitations and no cutover
 
-This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider payment verification or live payment processing: the Lago webhook inbox above only verifies signatures and stores events durably, and the admin-triggered step above (or the explicitly enabled background worker) only projects selected verified events into the separate shadow table. The optional background worker above is the only polling path, and it only projects selected verified events into the separate shadow table via the same `processPending(20)` logic; neither processing nor the worker creates a live payment. The only shadow-to-live path is the explicit, separately flag-gated admin promotion endpoint above (`CONFETTI_V2_LAGO_PROMOTION`, default off, non-production only), which copies a validated shadow row into the live payments table with `is_simulated=false` and emits no SSE event; it still does not verify funds with any provider. There is also no production authentication/session design, TLS/ingress, edge rate limiting, production secret manager, or operational approval. Access-attempt rate limiting is no longer per-process only: in staging (whenever `CONFETTI_V2_STORAGE` is not `memory`) the `/api/access` and read-guard limiters share the PostgreSQL-backed store described above (migration 006, database-clock `now()`, one atomic upsert per attempt, blocked attempts do not mutate the row, 10,000-key cap/prune with stale rows expiring within their window, and `rateLimiter` reported by `GET /api/health`), so multiple API replicas share the same limits; the memory wrapper remains only for the explicit local memory adapter. That shared DB limiter still does not replace trusted-proxy / real-IP handling (see the rate-limiting note above) or a production edge/ingress design. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use.
+This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider payment verification or live payment processing: the Lago webhook inbox above only verifies signatures and stores events durably, and the admin-triggered step above (or the explicitly enabled background worker) only projects selected verified events into the separate shadow table. The optional background worker above is the only polling path, and it only projects selected verified events into the separate shadow table via the same `processPending(20)` logic; neither processing nor the worker creates a live payment. The only shadow-to-live path is the explicit, separately flag-gated admin promotion endpoint above (`CONFETTI_V2_LAGO_PROMOTION`, default off, non-production only), which copies a validated shadow row into the live payments table with `is_simulated=false` and emits no SSE event; it still does not verify funds with any provider. There is also no production authentication/session design, TLS/ingress, edge rate limiting, production secret manager, or operational approval. Access-attempt rate limiting is no longer per-process only: in staging (whenever `CONFETTI_V2_STORAGE` is not `memory`) the `/api/access` and read-guard limiters share the PostgreSQL-backed store described above (migration 006, database-clock `now()`, one atomic upsert per attempt, blocked attempts do not mutate the row, 10,000-key cap/prune with stale rows expiring within their window, and `rateLimiter` reported by `GET /api/health`), so multiple API replicas share the same limits; the memory wrapper remains only for the explicit local memory adapter. That shared DB limiter still does not replace trusted-proxy / real-IP handling (see the rate-limiting note above) or a production edge/ingress design. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use. See [production-readiness.md](production-readiness.md) for the concise production gap checklist (including `npm run check:production-config` usage) and [cutover-rollback-runbook.md](cutover-rollback-runbook.md) for the rehearsal/cutover/rollback runbook — **production cutover is NOT performed**, and the API still refuses `NODE_ENV=production`.

@@ -17,6 +17,7 @@
     "db:rehearse": "tsx scripts/rehearse-migration.ts",
     "start:api": "npm run start:dev --workspace @confetti/api",
     "dev:web": "npm run dev --workspace @confetti/web",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "check:production-config": "node scripts/check-production-config.mjs"
   }
 }

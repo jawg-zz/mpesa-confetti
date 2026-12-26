@@ -8,6 +8,7 @@ import {
   MemorySharedAccessLimiter,
 } from '../src/auth/access-attempt-limiter';
 import {
+
   POSTGRES_ACCESS_RATE_LIMIT_PRUNE_CAP_SQL,
   POSTGRES_ACCESS_RATE_LIMIT_PRUNE_EXPIRED_SQL,
   POSTGRES_ACCESS_RATE_LIMIT_SELECT_SQL,
@@ -16,6 +17,9 @@ import {
   PostgresSharedAccessLimiter,
   createSharedAccessLimiter,
 } from '../src/auth/postgres-access-limiter';
+
+// module.ts resolves trusted-proxy hops at import; give tests an explicit valid default.
+if (!process.env.CONFETTI_V2_TRUST_PROXY_HOPS) process.env.CONFETTI_V2_TRUST_PROXY_HOPS = '1';
 
 // Contract-level tests only: no local Postgres is available here, so a
 // fake Pool captures the SQL/parameters and emulates the documented
@@ -345,7 +349,7 @@ describe('shared limiter selection and module wiring', () => {
     const moduleSource = await readFile(new URL('../src/module.ts', import.meta.url), 'utf8');
     assert.match(moduleSource, /createSharedAccessLimiter\(pool, memoryStorage\)/);
     assert.match(moduleSource, /provide:\s*SHARED_ACCESS_LIMITER/);
-    assert.match(moduleSource, /provide:\s*ReadAccessGuard[^}]*inject:\s*\[\s*SHARED_ACCESS_LIMITER\s*\]/);
+    assert.match(moduleSource, /provide:\s*ReadAccessGuard[^}]*inject:\s*\[\s*SHARED_ACCESS_LIMITER[^\]]*\]/);
     assert.match(moduleSource, /@Inject\(SHARED_ACCESS_LIMITER\) private readonly accessAttemptLimiter/);
     assert.match(moduleSource, /async access\(/);
     assert.match(moduleSource, /rateLimiter:/);
@@ -360,6 +364,7 @@ describe('shared limiter selection and module wiring', () => {
         status: 'ok',
         mode: 'development',
         rateLimiter: 'memory',
+        trustProxyHops: 1,
       });
       const fakePostgres = { backend: 'postgres' as const, tryAcquire: async () => ({ allowed: true, retryAfterSeconds: 0 }) };
       assert.equal(new HealthController(fakePostgres).health().rateLimiter, 'postgres');

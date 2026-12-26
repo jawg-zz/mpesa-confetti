@@ -75,12 +75,12 @@ try {
     return `${headerSegment}.${payloadSegment}.${signer.sign(signingKey).toString('base64url')}`;
   }
   api = launch(process.execPath, ['apps/api/dist/main.js'], {
-    NODE_ENV: 'development', CONFETTI_BIND_HOST: '127.0.0.1', PORT: String(apiPort), CONFETTI_V2_ADMIN_TOKEN: token, CONFETTI_V2_STORAGE: 'memory', CONFETTI_V2_SANDBOX_SIMULATOR: 'true', CONFETTI_V2_LAGO_WEBHOOKS: 'true', CONFETTI_V2_LAGO_PUBLIC_KEY_B64: lagoPublicKeyB64, CONFETTI_V2_LAGO_SHADOW_PROCESSING: 'true', CONFETTI_V2_LAGO_PROMOTION: 'true', CONFETTI_V2_LAGO_SHADOW_CORRECTION: 'true', CONFETTI_V2_LAGO_SHADOW_WORKER: 'false',
+    NODE_ENV: 'development', CONFETTI_BIND_HOST: '127.0.0.1', PORT: String(apiPort), CONFETTI_V2_ADMIN_TOKEN: token, CONFETTI_V2_STORAGE: 'memory', CONFETTI_V2_TRUST_PROXY_HOPS: '1', CONFETTI_V2_SANDBOX_SIMULATOR: 'true', CONFETTI_V2_LAGO_WEBHOOKS: 'true', CONFETTI_V2_LAGO_PUBLIC_KEY_B64: lagoPublicKeyB64, CONFETTI_V2_LAGO_SHADOW_PROCESSING: 'true', CONFETTI_V2_LAGO_PROMOTION: 'true', CONFETTI_V2_LAGO_SHADOW_CORRECTION: 'true', CONFETTI_V2_LAGO_SHADOW_WORKER: 'false',
   });
   web = launch(process.execPath, ['../../node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'], {}, path.join(root, 'apps/web'));
 
   const healthResponse = await waitFor(`${apiBase}/health`, api);
-  assert.deepEqual(await healthResponse.json(), { status: 'ok', mode: 'development', rateLimiter: 'memory' });
+  assert.deepEqual(await healthResponse.json(), { status: 'ok', mode: 'development', rateLimiter: 'memory', trustProxyHops: 1 });
 
   const invalid = await fetch(`${apiBase}/payments`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
