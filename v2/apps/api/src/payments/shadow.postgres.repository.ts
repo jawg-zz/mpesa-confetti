@@ -71,15 +71,15 @@ export class PostgresShadowPaymentRepository implements ShadowPaymentRepository 
     return row ? shadowPaymentFromRow(row) : null;
   }
 
-  async markPromoted(id: string, paymentId: string): Promise<ShadowPaymentSummary | null> {
+  async markPromoted(id: string, paymentId: string, expectedMethod: string): Promise<ShadowPaymentSummary | null> {
     const result = await this.pool.query(
       `UPDATE confetti_v2.shadow_payments
        SET promoted_at = now(), promoted_payment_id = $2
-       WHERE id = $1
+       WHERE id = $1 AND method = $3
        RETURNING id, provider, provider_reference, status, method, amount_minor, currency,
                  payer_label, organization_id, event_type, source_webhook_id, created_at,
                  promoted_at, promoted_payment_id, method_corrected_at, method_corrected_from, method_correction_note`,
-      [id, paymentId],
+      [id, paymentId, expectedMethod],
     );
     const row = (result.rows ?? [])[0] as Record<string, unknown> | undefined;
     return row ? shadowPaymentFromRow(row) : null;

@@ -789,14 +789,14 @@ describe('shadow promotion fields', () => {
     assert.equal(await shadows.get('missing-id'), null);
 
     const paymentId = '44444444-4444-4444-8444-444444444444';
-    const marked = await shadows.markPromoted(insertedId, paymentId);
+    const marked = await shadows.markPromoted(insertedId, paymentId, 'mpesa');
     assert.equal(marked?.promotedPaymentId, paymentId);
     assert.ok(marked?.promotedAt && !Number.isNaN(Date.parse(marked.promotedAt)), 'markPromoted stamps promotedAt');
     const after = await shadows.get(insertedId);
     assert.equal(after?.promotedPaymentId, paymentId);
     assert.equal(after?.promotedAt, marked?.promotedAt);
     assert.equal((await shadows.list(20))[0].promotedPaymentId, paymentId, 'listed rows expose the promotion link');
-    assert.equal(await shadows.markPromoted('missing-id', paymentId), null);
+    assert.equal(await shadows.markPromoted('missing-id', paymentId, 'mpesa'), null);
   });
 
   it('PostgreSQL get() and markPromoted() use parameterized SQL and map promoted fields', async () => {
@@ -830,16 +830,61 @@ describe('shadow promotion fields', () => {
     assert.ok(!(getCall?.sql ?? '').includes(baseRow.id), 'get() passes the id as a parameter');
 
     const paymentId = '66666666-6666-4666-8666-666666666666';
-    const marked = await repository.markPromoted(baseRow.id, paymentId);
+    const marked = await repository.markPromoted(baseRow.id, paymentId, 'mpesa');
     assert.equal(marked?.promotedPaymentId, paymentId);
     assert.ok(marked?.promotedAt && !Number.isNaN(Date.parse(marked.promotedAt)));
     const markCall = calls.at(-1);
     assert.match(markCall?.sql ?? '', /UPDATE confetti_v2\.shadow_payments/);
     assert.match(markCall?.sql ?? '', /promoted_at = now\(\)/);
     assert.match(markCall?.sql ?? '', /promoted_payment_id = \$2/);
-    assert.match(markCall?.sql ?? '', /WHERE id = \$1/);
-    assert.deepEqual(markCall?.values, [baseRow.id, paymentId]);
+    assert.match(markCall?.sql ?? '', /WHERE id = \$1 AND method = \$3/);
+    assert.deepEqual(markCall?.values, [baseRow.id, paymentId, 'mpesa']);
     assert.ok(!(markCall?.sql ?? '').includes(paymentId), 'markPromoted passes values as parameters');
+    assert.ok(!(markCall?.sql ?? '').includes('mpesa'), 'expectedMethod is passed as a parameter, never interpolated');
+  });
+
+  it('memory markPromoted returns null when the method changed from the expected method', async () => {
+    const shadows = new MemoryShadowPaymentRepository();
+    const inserted = await shadows.insert(candidateForPromotion());
+    const insertedId = inserted.id;
+    assert.ok(insertedId);
+    const paymentId = '77777777-7777-4777-8777-777777777777';
+
+    assert.equal(await shadows.markPromoted(insertedId, paymentId, 'card'), null, 'a mismatched expected method updates nothing');
+
+    const corrected = await shadows.correctMethod(insertedId, 'card', 'operator verified card');
+    assert.equal(corrected?.method, 'card', 'setup: the method changed after the promotion snapshot');
+
+    assert.equal(await shadows.markPromoted(insertedId, paymentId, 'mpesa'), null, 'the stale expected method no longer matches');
+    const unchanged = await shadows.get(insertedId);
+    assert.equal(unchanged?.method, 'card');
+    assert.equal(unchanged?.promotedAt, null, 'a guarded-out markPromoted stamps nothing');
+    assert.equal(unchanged?.promotedPaymentId, null);
+
+    const marked = await shadows.markPromoted(insertedId, paymentId, 'card');
+    assert.equal(marked?.promotedPaymentId, paymentId, 'the current expected method marks promoted');
+    assert.ok(marked?.promotedAt && !Number.isNaN(Date.parse(marked.promotedAt)));
+  });
+
+  it('PostgreSQL markPromoted guards on the expected method with parameterized SQL and returns null on no match', async () => {
+    const calls: Array<{ sql: string; values?: unknown[] }> = [];
+    const repository = new PostgresShadowPaymentRepository({
+      query: async (sql: string, values?: unknown[]) => {
+        calls.push({ sql, values });
+        return { rows: [], rowCount: 0 };
+      },
+    } as never);
+    const paymentId = '88888888-8888-4888-8888-888888888888';
+
+    const marked = await repository.markPromoted('55555555-5555-4555-8555-555555555555', paymentId, 'mpesa');
+    assert.equal(marked, null, 'a guarded update matching no row (method changed concurrently) returns null');
+    const markCall = calls.at(-1);
+    assert.match(markCall?.sql ?? '', /UPDATE confetti_v2\.shadow_payments/);
+    assert.match(markCall?.sql ?? '', /promoted_at = now\(\), promoted_payment_id = \$2/);
+    assert.match(markCall?.sql ?? '', /WHERE id = \$1 AND method = \$3/, 'the update is guarded by id and the expected method');
+    assert.deepEqual(markCall?.values, ['55555555-5555-4555-8555-555555555555', paymentId, 'mpesa']);
+    assert.ok(!(markCall?.sql ?? '').includes(paymentId), 'payment id is passed as a parameter, never interpolated');
+    assert.ok(!(markCall?.sql ?? '').includes('mpesa'), 'expected method is passed as a parameter, never interpolated');
   });
 });
 

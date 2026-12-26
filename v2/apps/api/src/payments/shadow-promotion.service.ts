@@ -50,12 +50,12 @@ export class ShadowPromotionConflictError extends ConflictException {
   readonly code: string;
   readonly category: 'blocked' | 'conflict';
   readonly reason: string;
-  constructor(category: 'blocked' | 'conflict', reason: string, message: string) {
+  constructor(category: 'blocked' | 'conflict', reason: string, message: string, code?: string) {
     super(message);
     this.message = message;
     this.category = category;
     this.reason = reason;
-    this.code = category === 'blocked' ? 'shadow-promotion-blocked' : 'shadow-promotion-conflict';
+    this.code = code ?? (category === 'blocked' ? 'shadow-promotion-blocked' : 'shadow-promotion-conflict');
   }
 }
 
@@ -189,7 +189,10 @@ export class ShadowPromotionService {
    * Audited correction of an unpromoted shadow row's method. This
    * only rewrites `method` (plus the correction audit fields via the
    * repository); it never changes amount/status/provider reference
-   * and never promotes anything.
+   * and never promotes anything. The audit fields keep only the
+   * latest correction (methodCorrectedFrom/note/at are overwritten
+   * on each correction; there is no correction history) and carry
+   * no per-actor identity, because the admin token is shared.
    */
   async correctMethod(shadowId: string, method: unknown, note?: unknown): Promise<ShadowPaymentSummary> {
     const normalizedMethod = typeof method === 'string' ? method.trim().toLowerCase() : '';
@@ -211,6 +214,15 @@ export class ShadowPromotionService {
     if (!shadow) throw new ShadowPromotionNotFoundError();
     if (shadow.promotedAt != null || shadow.promotedPaymentId != null) {
       throw new ShadowPromotionConflictError('conflict', 'already-promoted', 'Shadow payment method correction conflict: shadow payment is already promoted.');
+    }
+    // A live payment for this provider reference (matched or
+    // conflicting) already exists: correcting the method could move
+    // a matched row into conflict, so refuse before any update. The
+    // repository's guarded (unpromoted-only) update remains the
+    // final guard against a concurrently promoted row.
+    const live = await this.payments.findByProviderReference(shadow.providerReference);
+    if (live) {
+      throw new ShadowPromotionConflictError('conflict', 'live-payment-exists', 'Shadow payment method correction conflict: a live payment already exists for this provider reference.', 'live-payment-exists');
     }
     const updated = await this.shadows.correctMethod(shadowId, normalizedMethod, normalizedNote);
     if (!updated) {
@@ -251,7 +263,7 @@ export class ShadowPromotionService {
       if (!matchesLivePayment(existing, validated)) {
         throw new ShadowPromotionConflictError('conflict', 'live-payment-differs', 'Shadow payment promotion conflict: existing live payment differs.');
       }
-      await this.markPromotedVerified(shadow.id, existing.id);
+      await this.markPromotedVerified(shadow.id, existing.id, validated.method);
       return { shadowId: shadow.id, paymentId: existing.id, providerReference: shadow.providerReference };
     }
     const inserted = await this.payments.insertPromoted({
@@ -268,19 +280,25 @@ export class ShadowPromotionService {
     if (!matchesLivePayment(inserted, validated)) {
       throw new ShadowPromotionConflictError('conflict', 'live-payment-differs', 'Shadow payment promotion conflict: existing live payment differs.');
     }
-    await this.markPromotedVerified(shadow.id, inserted.id);
+    // If the method was corrected concurrently, markPromotedVerified
+    // throws 409 here: the live payment was already inserted, but
+    // success is never reported for a stale validated snapshot.
+    await this.markPromotedVerified(shadow.id, inserted.id, validated.method);
     return { shadowId: shadow.id, paymentId: inserted.id, providerReference: shadow.providerReference };
   }
 
   /**
-   * markPromoted is an unconditional UPDATE (so a stale marker can be
-   * repaired to a recreated/adopted payment), but its result must not
-   * be ignored: a null return (no shadow row updated) or a returned
-   * row linking a different payment is a conflict, never a success.
+   * markPromoted is guarded by the expected (validated) method --
+   * UPDATE ... WHERE id = $1 AND method = $3 -- so a stale marker can
+   * still be repaired to a recreated/adopted payment, but a method
+   * correction landing between validation and marking makes it
+   * return null. Its result must not be ignored: a null return (row
+   * missing or method changed concurrently) or a returned row
+   * linking a different payment is a 409 conflict, never a success.
    * Every successful return path above carries a non-null paymentId.
    */
-  private async markPromotedVerified(shadowId: string, paymentId: string): Promise<void> {
-    const marked = await this.shadows.markPromoted(shadowId, paymentId);
+  private async markPromotedVerified(shadowId: string, paymentId: string, expectedMethod: string): Promise<void> {
+    const marked = await this.shadows.markPromoted(shadowId, paymentId, expectedMethod);
     if (!marked || marked.promotedPaymentId !== paymentId) {
       throw new ShadowPromotionConflictError('conflict', 'mark-promoted-failed', 'Shadow payment promotion conflict: shadow payment could not be marked promoted.');
     }

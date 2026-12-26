@@ -63,7 +63,7 @@ export interface ShadowPaymentRepository {
   stats(): Promise<ShadowPaymentStats>;
   list(limit?: number): Promise<ShadowPaymentSummary[]>;
   get(id: string): Promise<ShadowPaymentSummary | null>;
-  markPromoted(id: string, paymentId: string): Promise<ShadowPaymentSummary | null>;
+  markPromoted(id: string, paymentId: string, expectedMethod: string): Promise<ShadowPaymentSummary | null>;
   correctMethod(id: string, method: string, note?: string | null): Promise<ShadowPaymentSummary | null>;
 }
 

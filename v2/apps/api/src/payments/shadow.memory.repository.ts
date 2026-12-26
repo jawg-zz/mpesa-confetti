@@ -58,9 +58,9 @@ export class MemoryShadowPaymentRepository implements ShadowPaymentRepository {
     return row ? { ...row } : null;
   }
 
-  async markPromoted(id: string, paymentId: string): Promise<ShadowPaymentSummary | null> {
+  async markPromoted(id: string, paymentId: string, expectedMethod: string): Promise<ShadowPaymentSummary | null> {
     const row = this.rows.find((candidate) => candidate.id === id);
-    if (!row) return null;
+    if (!row || row.method !== expectedMethod) return null;
     row.promotedAt = new Date().toISOString();
     row.promotedPaymentId = paymentId;
     return { ...row };

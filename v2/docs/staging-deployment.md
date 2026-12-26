@@ -393,11 +393,17 @@ success, returning `{shadowId, paymentId, providerReference}`):
   if a concurrent promotion inserted a differing payment first, the
   call returns 409 instead of marking the shadow. Marking sets
   `promoted_at = now()` and `promoted_payment_id` (via
-  `markPromoted(id, paymentId)`, an unconditional update in both
-  repositories so stale markers can be repaired). The updated row
-  returned by `markPromoted` is verified: a null return or a returned
+  `markPromoted(id, paymentId, expectedMethod)` in both repositories,
+  guarded by `WHERE id = $1 AND method = $3` with `$3` the validated
+  normalized method `promote()` passes in, so stale markers can still
+  be repaired to a recreated/adopted payment). The updated row
+  returned by `markPromoted` is verified: a null return (the row is
+  missing, or its method was corrected concurrently after validation
+  and this stale snapshot no longer matches) or a returned
   `promotedPaymentId` that is not the expected payment id is a 409
-  (`shadow-promotion-conflict`), never a reported success.
+  (`shadow-promotion-conflict`), never a reported success. On the
+  insert path that conflict can surface after the live payment was
+  already inserted, but it is still a 409, never a false 200.
 
 Idempotency is therefore enforced at every layer: the unique partial
 index on `payments.provider_reference`, the
@@ -421,6 +427,17 @@ unpromoted shadow row's method was corrected, the previous method
 (null when it had none), and the operator's optional note (null when
 omitted); they are exposed on the admin shadow summary as
 `methodCorrectedAt`, `methodCorrectedFrom`, and `methodCorrectionNote`.
+This is a **latest-correction-only** audit model: each correction
+overwrites all three fields, so `methodCorrectedFrom` is the method
+immediately before the most recent correction (not the original
+method), and earlier corrections' times/notes are lost -- there is
+no correction history table or append-only audit log. There is
+also **no per-actor identity**: no corrected-by/actor field is
+recorded, because every admin endpoint shares the single
+`CONFETTI_V2_ADMIN_TOKEN` bearer, which cannot attribute a
+correction to an individual operator (the free-text note is not an
+identity). Per-actor audit would require real operator identity
+first.
 
 One admin endpoint corrects a shadow method:
 
@@ -450,7 +467,13 @@ Content-Type: application/json
   `promoted_at` or `promoted_payment_id` set) refuses correction with
   409 (`shadow-promotion-conflict`); the repository update is guarded
   by `WHERE id = $1 AND promoted_at IS NULL AND promoted_payment_id IS NULL`
-  with parameterized values.
+  with parameterized values. Correction also refuses with 409
+  (`live-payment-exists`) when a live payment already exists for the
+  shadow's `providerReference` -- checked via
+  `payments.findByProviderReference(...)` inside the service before
+  the guarded repository update -- so a matched (or conflicting)
+  unpromoted row cannot be corrected into conflict with its live
+  payment.
 - On success it sets the new `method`, `method_corrected_at = now()`,
   `method_corrected_from` to the previous method, and
   `method_correction_note` to the note, plus `updated_at = now()`, and

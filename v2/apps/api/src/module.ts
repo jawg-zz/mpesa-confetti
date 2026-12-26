@@ -155,7 +155,7 @@ function authorizeAdmin(authorization?: string) {
       if (status === 404 || failure?.code === 'shadow-payment-not-found') {
         throw new NotFoundException({ error: 'shadow-payment-not-found', message: message ?? 'Shadow payment not found.' });
       }
-      if (status === 409 || failure?.code === 'shadow-promotion-blocked' || failure?.code === 'shadow-promotion-conflict') {
+      if (status === 409 || failure?.code === 'shadow-promotion-blocked' || failure?.code === 'shadow-promotion-conflict' || failure?.code === 'live-payment-exists') {
         throw new ConflictException({ error: typeof failure?.code === 'string' ? failure.code : 'shadow-promotion-conflict', message: message ?? 'Shadow payment method correction conflict.' });
       }
       throw error;

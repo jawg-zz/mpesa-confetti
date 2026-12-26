@@ -117,13 +117,13 @@ describe('shadow promotion reconciliation', () => {
     const service = new ShadowPromotionService(shadows, payments);
     const deletedId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
     const orphanId = await insertShadow(shadows, { providerReference: 'inv-orphan-promotable' });
-    await shadows.markPromoted(orphanId, deletedId);
+    await shadows.markPromoted(orphanId, deletedId, 'mpesa');
     const orphanMatchedId = await insertShadow(shadows, { providerReference: 'inv-orphan-matched' });
     await payments.insertPromoted({ id: '11111111-1111-4111-8111-111111111111', method: 'mpesa', amountMinor: 3000, currency: 'KES', payerLabel: 'Alice Payer', providerReference: 'inv-orphan-matched' });
-    await shadows.markPromoted(orphanMatchedId, deletedId);
+    await shadows.markPromoted(orphanMatchedId, deletedId, 'mpesa');
     const orphanConflictId = await insertShadow(shadows, { providerReference: 'inv-orphan-conflict' });
     await payments.insertPromoted({ id: '22222222-2222-4222-8222-222222222222', method: 'card', amountMinor: 1000, currency: 'KES', payerLabel: 'Bob Payer', providerReference: 'inv-orphan-conflict' });
-    await shadows.markPromoted(orphanConflictId, deletedId);
+    await shadows.markPromoted(orphanConflictId, deletedId, 'mpesa');
     const promotedAtOnlyId = await insertShadow(shadows, { providerReference: 'inv-promoted-at-only' });
     shadowRowFor(shadows, promotedAtOnlyId).promotedAt = new Date().toISOString();
 
@@ -148,7 +148,9 @@ describe('shadow promotion reconciliation', () => {
     const service = new ShadowPromotionService(shadows, payments);
     const shadowId = await insertShadow(shadows, { providerReference: 'inv-blocked-marker', method: null });
     const live = await payments.insertPromoted({ id: '33333333-3333-4333-8333-333333333333', method: 'mpesa', amountMinor: 3000, currency: 'KES', payerLabel: 'Alice Payer', providerReference: 'inv-blocked-marker' });
-    await shadows.markPromoted(shadowId, live.id);
+    const blockedRow = shadowRowFor(shadows, shadowId);
+    blockedRow.promotedAt = new Date().toISOString();
+    blockedRow.promotedPaymentId = live.id;
 
     const report = await service.reconcile();
     assert.equal(report.promoted, 0);
@@ -312,7 +314,7 @@ describe('shadow promotion promote()', () => {
     const service = new ShadowPromotionService(shadows, payments);
     const shadowId = await insertShadow(shadows, { providerReference: 'inv-orphan-recreate', method: 'mpesa', amountMinor: 3000 });
     const deletedId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
-    await shadows.markPromoted(shadowId, deletedId);
+    await shadows.markPromoted(shadowId, deletedId, 'mpesa');
     assert.equal(await payments.get(deletedId), null, 'the marked live payment no longer exists');
     const before = await service.reconcile();
     assert.equal(categoryOf(before, 'inv-orphan-recreate'), 'promotable');
@@ -384,7 +386,7 @@ describe('shadow promotion promote()', () => {
     const service = new ShadowPromotionService(shadows, payments);
     const shadowId = await insertShadow(shadows, { providerReference: 'inv-wrong-marker', method: 'mpesa', amountMinor: 3000 });
     const wrong = await payments.insertPromoted({ id: '33333333-3333-4333-8333-333333333333', method: 'mpesa', amountMinor: 3000, currency: 'KES', payerLabel: 'Alice Payer', providerReference: 'inv-someone-else' });
-    await shadows.markPromoted(shadowId, wrong.id);
+    await shadows.markPromoted(shadowId, wrong.id, 'mpesa');
 
     await assert.rejects(service.promote(shadowId), (error: unknown) => assertConflict(error, 'live-payment-differs'));
     assert.equal((await shadows.get(shadowId))?.promotedPaymentId, wrong.id, 'the wrong marker is not overwritten');
@@ -399,7 +401,7 @@ describe('shadow promotion promote()', () => {
     const service = new ShadowPromotionService(shadows, payments);
     const shadowId = await insertShadow(shadows, { providerReference: 'inv-differing-marker', method: 'mpesa', amountMinor: 3000 });
     const differing = await payments.insertPromoted({ id: '44444444-4444-4444-8444-444444444444', method: 'card', amountMinor: 1000, currency: 'KES', payerLabel: 'Bob Payer', providerReference: 'inv-differing-marker' });
-    await shadows.markPromoted(shadowId, differing.id);
+    await shadows.markPromoted(shadowId, differing.id, 'mpesa');
 
     await assert.rejects(service.promote(shadowId), (error: unknown) => assertConflict(error, 'live-payment-differs'));
     assert.equal((await shadows.get(shadowId))?.promotedPaymentId, differing.id, 'the differing marker is not overwritten');
@@ -441,10 +443,38 @@ describe('shadow promotion promote()', () => {
     const payments = new MemoryPaymentRepository();
     const service = new ShadowPromotionService(shadows, payments);
     const shadowId = await insertShadow(shadows, { providerReference: 'inv-mark-null', method: 'mpesa', amountMinor: 3000 });
-    shadows.markPromoted = async () => null;
+    let seenExpectedMethod: string | null = null;
+    shadows.markPromoted = async (_id, _paymentId, expectedMethod) => {
+      seenExpectedMethod = expectedMethod;
+      return null;
+    };
 
     await assert.rejects(service.promote(shadowId), (error: unknown) => assertConflict(error, 'mark-promoted-failed'));
+    assert.equal(seenExpectedMethod, 'mpesa', 'promote passes the validated method as the expected method');
     assert.equal((await shadows.get(shadowId))?.promotedPaymentId, null, 'no success is reported when the marker was not written');
+  });
+
+  it('returns 409 and does not report success when the method is corrected concurrently before markPromoted (insert path)', async () => {
+    const shadows = new MemoryShadowPaymentRepository();
+    const payments = new MemoryPaymentRepository();
+    const service = new ShadowPromotionService(shadows, payments);
+    const shadowId = await insertShadow(shadows, { providerReference: 'inv-method-changed-during-promote', method: 'mpesa', amountMinor: 3000 });
+    const originalInsert = payments.insertPromoted.bind(payments);
+    payments.insertPromoted = async (input) => {
+      // Correction lands after promotion validated 'mpesa' but
+      // before markPromoted: the repository guard must reject the
+      // stale snapshot instead of marking the corrected row.
+      const corrected = await shadows.correctMethod(shadowId, 'card', 'concurrent correction');
+      assert.ok(corrected, 'setup: the concurrent correction lands');
+      return originalInsert(input);
+    };
+
+    await assert.rejects(service.promote(shadowId), (error: unknown) => assertConflict(error, 'mark-promoted-failed'));
+    const shadow = await shadows.get(shadowId);
+    assert.equal(shadow?.method, 'card', 'the concurrent correction stands');
+    assert.equal(shadow?.promotedPaymentId, null, 'no false success: the shadow is not marked promoted');
+    assert.equal(shadow?.promotedAt, null, 'no false success: promotedAt is not stamped');
+    assert.equal((await payments.list()).length, 1, 'the live payment was already inserted before the 409 (acceptable, but not a 200)');
   });
 
   it('fails with a conflict when markPromoted returns a row linking a different payment', async () => {
@@ -466,7 +496,9 @@ describe('shadow promotion promote()', () => {
     const service = new ShadowPromotionService(shadows, payments);
     const shadowId = await insertShadow(shadows, { providerReference: 'inv-blocked-with-marker', method: null });
     const live = await payments.insertPromoted({ id: '88888888-8888-4888-8888-888888888888', method: 'mpesa', amountMinor: 3000, currency: 'KES', payerLabel: 'Alice Payer', providerReference: 'inv-blocked-with-marker' });
-    await shadows.markPromoted(shadowId, live.id);
+    const blockedRow = shadowRowFor(shadows, shadowId);
+    blockedRow.promotedAt = new Date().toISOString();
+    blockedRow.promotedPaymentId = live.id;
 
     await assert.rejects(service.promote(shadowId), (error: unknown) => {
       assert.ok(error instanceof ShadowPromotionConflictError);
@@ -585,6 +617,35 @@ describe('shadow method correction', () => {
     assert.equal(await shadows.correctMethod(promotedId, 'card'), null, 'memory repository refuses promoted rows');
     assert.equal(await shadows.correctMethod(promotedAtOnlyId, 'card'), null, 'memory repository refuses promotedAt-only rows');
     assert.equal(await shadows.correctMethod('missing-shadow-id', 'card'), null, 'memory repository returns null for missing rows');
+  });
+
+  it('rejects correction with 409 live-payment-exists when a live payment already exists for the provider reference', async () => {
+    const shadows = new MemoryShadowPaymentRepository();
+    const payments = new MemoryPaymentRepository();
+    const service = new ShadowPromotionService(shadows, payments);
+    // Matched live payment: correcting mpesa -> card would move this
+    // matched (unpromoted) row into conflict.
+    const matchedId = await insertShadow(shadows, { providerReference: 'inv-correct-live-matched', method: 'mpesa', amountMinor: 3000 });
+    await payments.insertPromoted({ id: '12121212-1212-4121-8121-121212121212', method: 'mpesa', amountMinor: 3000, currency: 'KES', payerLabel: 'Alice Payer', providerReference: 'inv-correct-live-matched' });
+    // Differing live payment for the same reference class: also refused.
+    const conflictingId = await insertShadow(shadows, { providerReference: 'inv-correct-live-conflicting', method: 'mpesa', amountMinor: 3000 });
+    await payments.insertPromoted({ id: '34343434-3434-4343-8343-343434343434', method: 'card', amountMinor: 1000, currency: 'KES', payerLabel: 'Bob Payer', providerReference: 'inv-correct-live-conflicting' });
+
+    for (const shadowId of [matchedId, conflictingId]) {
+      await assert.rejects(service.correctMethod(shadowId, 'card', 'operator verified card'), (error: unknown) => {
+        assert.ok(error instanceof ShadowPromotionConflictError);
+        assert.equal((error as { statusCode?: unknown }).statusCode, 409);
+        assert.equal((error as { category?: unknown }).category, 'conflict');
+        assert.equal((error as { reason?: unknown }).reason, 'live-payment-exists');
+        assert.equal((error as { code?: unknown }).code, 'live-payment-exists');
+        return true;
+      });
+      const unchanged = await shadows.get(shadowId);
+      assert.equal(unchanged?.method, 'mpesa', 'a refused correction leaves the method unchanged');
+      assert.equal(unchanged?.methodCorrectedAt, null, 'a refused correction writes no audit fields');
+      assert.equal(unchanged?.methodCorrectionNote, null);
+    }
+    assert.equal((await payments.list()).length, 2, 'refused corrections create no live payment');
   });
 
   it('PostgreSQL correctMethod uses parameterized guarded SQL and maps the audit fields', async () => {
