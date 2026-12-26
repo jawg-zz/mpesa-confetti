@@ -389,6 +389,7 @@ try {
   assert.equal(promotedLivePayments[0].status, 'succeeded', 'the promoted live payment is succeeded');
   assert.equal(promotedLivePayments[0].method, 'mpesa', 'the promoted live payment carries the shadow method');
   assert.equal(promotedLivePayments[0].amountMinor, 3000, 'the promoted live payment carries the shadow amount');
+  assert.equal(promotedLivePayments[0].payerLabel, 'Smoke Payer Two', 'the promoted payerLabel is publicly readable via GET /api/payments');
   const shadowAfterPromotion = await (await fetch(`${apiBase}/admin/shadow-payments`, { headers: { authorization: `Bearer ${token}` } })).json();
   const promotedShadowRow = shadowAfterPromotion.rows.find(row => row.providerReference === 'smoke-shadow-invoice-2');
   assert.ok(promotedShadowRow, 'the promoted shadow row remains listed');
@@ -400,6 +401,7 @@ try {
   assert.equal(secondPromoteResponse.status, 200, 're-promoting an already promoted shadow row should succeed idempotently');
   const secondPromotion = await secondPromoteResponse.json();
   assert.equal(secondPromotion.paymentId, promotion.paymentId, 'second promotion returns the same live payment');
+  assert.ok(secondPromotion.paymentId, 'second promotion never returns a null paymentId');
   assert.deepEqual(secondPromotion, promotion, 'second promotion is idempotent');
   const liveAfterSecondPromotion = await (await fetch(`${apiBase}/payments`)).json();
   assert.equal(liveAfterSecondPromotion.length, 2, 'second promotion creates no additional live payment');

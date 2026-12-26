@@ -63,6 +63,7 @@ type ValidatedShadow = {
   method: PaymentMethod;
   providerReference: string;
   amountMinor: number;
+  payerLabel: string | null;
 };
 
 function validateShadow(shadow: ShadowPaymentSummary): ValidatedShadow | { reason: string } {
@@ -78,7 +79,7 @@ function validateShadow(shadow: ShadowPaymentSummary): ValidatedShadow | { reaso
   const rawCurrency = typeof shadow.currency === 'string' ? shadow.currency.trim().toUpperCase() : '';
   if (rawCurrency === '') return { reason: 'missing-currency' };
   if (rawCurrency !== 'KES') return { reason: 'invalid-currency' };
-  return { method: rawMethod, providerReference, amountMinor: shadow.amountMinor };
+  return { method: rawMethod, providerReference, amountMinor: shadow.amountMinor, payerLabel: shadow.payerLabel ?? null };
 }
 
 function matchesLivePayment(live: PaymentSummary, validated: ValidatedShadow): boolean {
@@ -86,7 +87,9 @@ function matchesLivePayment(live: PaymentSummary, validated: ValidatedShadow): b
   if (typeof liveReference === 'string' && liveReference.trim() !== '' && liveReference.trim() !== validated.providerReference) {
     return false;
   }
-  return String(live.status ?? '').trim().toLowerCase() === 'succeeded'
+  return live.isSimulated === false
+    && (live.payerLabel ?? null) === validated.payerLabel
+    && String(live.status ?? '').trim().toLowerCase() === 'succeeded'
     && Number(live.amountMinor) === validated.amountMinor
     && String(live.currency ?? '').trim().toUpperCase() === 'KES'
     && String(live.method ?? '').trim().toLowerCase() === validated.method;
@@ -131,26 +134,39 @@ export class ShadowPromotionService {
         promotedAt: shadow.promotedAt ?? null,
         promotedPaymentId: shadow.promotedPaymentId ?? null,
       };
-      if (shadow.promotedAt != null || shadow.promotedPaymentId != null) {
-        row.category = 'promoted';
-        row.paymentId = shadow.promotedPaymentId ?? null;
+      const validated = validateShadow(shadow);
+      if ('reason' in validated) {
+        row.category = 'blocked';
+        row.reason = validated.reason;
       } else {
-        const validated = validateShadow(shadow);
-        if ('reason' in validated) {
-          row.category = 'blocked';
-          row.reason = validated.reason;
+        const live = await this.payments.findByProviderReference(validated.providerReference);
+        // A marker alone is not proof of promotion: ON DELETE SET NULL
+        // can clear promotedPaymentId (leaving a promotedAt-only marker)
+        // when the live payment is deleted, and a marker can go stale.
+        // Only a marker whose linked live payment exists, is the same
+        // payment found by provider reference, and exactly matches the
+        // validated shadow counts as promoted. A still-live but
+        // different/differing marked payment is a conflict; a missing
+        // linked payment falls through to the live-lookup categories.
+        const markedLive = shadow.promotedPaymentId != null
+          ? await this.payments.get(shadow.promotedPaymentId)
+          : null;
+        if (markedLive && live && markedLive.id === live.id && matchesLivePayment(markedLive, validated)) {
+          row.category = 'promoted';
+          row.paymentId = markedLive.id;
+        } else if (markedLive) {
+          row.category = 'conflict';
+          row.reason = 'live-payment-differs';
+          row.paymentId = live?.id ?? markedLive.id;
+        } else if (live && matchesLivePayment(live, validated)) {
+          row.category = 'matched';
+          row.paymentId = live.id;
+        } else if (live) {
+          row.category = 'conflict';
+          row.reason = 'live-payment-differs';
+          row.paymentId = live.id;
         } else {
-          const live = await this.payments.findByProviderReference(validated.providerReference);
-          if (live && matchesLivePayment(live, validated)) {
-            row.category = 'matched';
-            row.paymentId = live.id;
-          } else if (live) {
-            row.category = 'conflict';
-            row.reason = 'live-payment-differs';
-            row.paymentId = live.id;
-          } else {
-            row.category = 'promotable';
-          }
+          row.category = 'promotable';
         }
       }
       report[row.category] += 1;
@@ -162,25 +178,32 @@ export class ShadowPromotionService {
   async promote(shadowId: string): Promise<ShadowPromotionResult> {
     const shadow = await this.shadows.get(shadowId);
     if (!shadow) throw new ShadowPromotionNotFoundError();
-    if (shadow.promotedAt != null || shadow.promotedPaymentId != null) {
-      let paymentId = shadow.promotedPaymentId ?? null;
-      if (!paymentId) {
-        const reference = typeof shadow.providerReference === 'string' ? shadow.providerReference.trim() : '';
-        const live = reference ? await this.payments.findByProviderReference(reference) : null;
-        paymentId = live?.id ?? null;
-      }
-      return { shadowId: shadow.id, paymentId, providerReference: shadow.providerReference };
-    }
     const validated = validateShadow(shadow);
     if ('reason' in validated) {
       throw new ShadowPromotionConflictError('blocked', validated.reason, `Shadow payment promotion blocked: ${validated.reason}.`);
     }
     const existing = await this.payments.findByProviderReference(validated.providerReference);
+    if (shadow.promotedPaymentId != null) {
+      const markedLive = await this.payments.get(shadow.promotedPaymentId);
+      if (markedLive && existing && markedLive.id === existing.id && matchesLivePayment(markedLive, validated)) {
+        return { shadowId: shadow.id, paymentId: markedLive.id, providerReference: shadow.providerReference };
+      }
+      if (markedLive) {
+        // The marker points to a live payment that is not the verified
+        // payment for this provider reference, or that differs from the
+        // shadow: never silently overwrite it or report success.
+        throw new ShadowPromotionConflictError('conflict', 'live-payment-differs', 'Shadow payment promotion conflict: existing live payment differs.');
+      }
+      // Linked live payment is missing (deleted; ON DELETE SET NULL can
+      // also leave a promotedAt-only marker, handled by the fall-through
+      // below): adopt a matching live payment by reference or re-insert
+      // the payment, then repair the stale marker via markPromoted.
+    }
     if (existing) {
       if (!matchesLivePayment(existing, validated)) {
         throw new ShadowPromotionConflictError('conflict', 'live-payment-differs', 'Shadow payment promotion conflict: existing live payment differs.');
       }
-      await this.shadows.markPromoted(shadow.id, existing.id);
+      await this.markPromotedVerified(shadow.id, existing.id);
       return { shadowId: shadow.id, paymentId: existing.id, providerReference: shadow.providerReference };
     }
     const inserted = await this.payments.insertPromoted({
@@ -197,7 +220,21 @@ export class ShadowPromotionService {
     if (!matchesLivePayment(inserted, validated)) {
       throw new ShadowPromotionConflictError('conflict', 'live-payment-differs', 'Shadow payment promotion conflict: existing live payment differs.');
     }
-    await this.shadows.markPromoted(shadow.id, inserted.id);
+    await this.markPromotedVerified(shadow.id, inserted.id);
     return { shadowId: shadow.id, paymentId: inserted.id, providerReference: shadow.providerReference };
+  }
+
+  /**
+   * markPromoted is an unconditional UPDATE (so a stale marker can be
+   * repaired to a recreated/adopted payment), but its result must not
+   * be ignored: a null return (no shadow row updated) or a returned
+   * row linking a different payment is a conflict, never a success.
+   * Every successful return path above carries a non-null paymentId.
+   */
+  private async markPromotedVerified(shadowId: string, paymentId: string): Promise<void> {
+    const marked = await this.shadows.markPromoted(shadowId, paymentId);
+    if (!marked || marked.promotedPaymentId !== paymentId) {
+      throw new ShadowPromotionConflictError('conflict', 'mark-promoted-failed', 'Shadow payment promotion conflict: shadow payment could not be marked promoted.');
+    }
   }
 }

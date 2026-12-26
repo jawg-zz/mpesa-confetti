@@ -321,22 +321,41 @@ Reconciliation (`ShadowPromotionService.reconcile()`) reads up to
 `currency`, `paymentId`, `promotedAt`, `promotedPaymentId` — never a
 raw webhook payload). Each row is classified in this order:
 
-- `promoted` — `promoted_at` is set; the row was already promoted
-  (`paymentId` is its `promotedPaymentId`).
-- `blocked` — not promoted, and the method is missing or (after
-  trimming/lower-casing) is not `mpesa`/`card`, or another field is
-  invalid (missing provider reference, status other than
-  `succeeded`, a non-integer or out-of-range `amountMinor`
-  (`100..100000000`), or a currency other than `KES`). The `reason`
+Marker validation comes first: a promoted marker alone is never
+trusted. Deleting a live payment sets `promoted_payment_id` to null
+(`ON DELETE SET NULL`) while leaving `promoted_at` behind, and a
+marker can otherwise go stale or point at the wrong payment. A row
+counts as `promoted` only when the shadow is valid, the marked live
+payment (`payments.get(promotedPaymentId)`) and the live payment found
+by `providerReference` both exist, are the same payment, and exactly
+match the shadow (see the exact-match criteria under `matched`).
+Otherwise a stale/orphaned marker (linked payment missing, or a
+`promotedAt`-only marker) is ignored for classification and the row
+is classified from the live lookup by `providerReference`; a marker
+that still points to a different or differing live payment is a
+`conflict`.
+
+- `promoted` — valid, and the verified marker link above holds
+  (`paymentId` is the marked live payment's id).
+- `blocked` — the method is missing or (after trimming/lower-casing)
+  is not `mpesa`/`card`, or another field is invalid (missing
+  provider reference, status other than `succeeded`, a non-integer
+  or out-of-range `amountMinor` (`100..100000000`), or a currency
+  other than `KES`), regardless of any promoted marker. The `reason`
   names the failing check (e.g. `missing-method`, `invalid-method`,
   `invalid-amount`).
-- `matched` — valid, and a live payment already exists for the
-  `providerReference` that matches on status `succeeded`,
-  `amountMinor`, currency `KES`, and method.
+- `matched` — valid (with no verified promoted link), and a live
+  payment already exists for the `providerReference` that matches on
+  status `succeeded`, `amountMinor`, currency `KES`, method,
+  `isSimulated === false`, and `payerLabel` equality (null-normalized:
+  null/undefined on either side compares equal only to null).
 - `conflict` — valid, but a live payment for that
-  `providerReference` differs in any of those fields.
+  `providerReference` differs in any of those fields (including
+  `isSimulated === true` or a different `payerLabel`), or the marker
+  points to a different/differing live payment.
 - `promotable` — valid and no live payment exists for that
-  `providerReference`.
+  `providerReference` (including when a stale/orphaned marker's
+  linked payment was deleted, so promotion will re-create it).
 
 Promotion (`POST /api/admin/shadow-payments/:id/promote`, HTTP 200 on
 success, returning `{shadowId, paymentId, providerReference}`):
@@ -345,7 +364,20 @@ success, returning `{shadowId, paymentId, providerReference}`):
 - a blocked shadow (missing/invalid method or invalid fields) or a
   conflicting live payment returns 409
   (`shadow-promotion-blocked` / `shadow-promotion-conflict`);
-- an already promoted shadow returns its existing promotion;
+- the shadow is validated before any promoted marker is trusted;
+  an already promoted shadow returns its existing promotion only
+  after verification: the marked live payment
+  (`payments.get(promotedPaymentId)`) and the live payment by
+  `providerReference` must both exist, be the same payment, and
+  exactly match the shadow (including `isSimulated === false` and
+  null-normalized `payerLabel` equality). If the linked live payment
+  is missing (deleted, or a `promotedAt`-only marker left by
+  `ON DELETE SET NULL`), promotion falls through to adopt an existing
+  exactly matching live payment by reference or to re-insert the
+  payment, repairing the stale marker either way. If the marker
+  points to a different or differing live payment, promotion returns
+  409 instead. A successful promotion never returns a null
+  `paymentId`;
 - an exactly matched live payment (same criteria as `matched`
   above) marks the shadow promoted against that payment and returns
   it, without creating a duplicate live payment;
@@ -361,13 +393,19 @@ success, returning `{shadowId, paymentId, providerReference}`):
   if a concurrent promotion inserted a differing payment first, the
   call returns 409 instead of marking the shadow. Marking sets
   `promoted_at = now()` and `promoted_payment_id` (via
-  `markPromoted(id, paymentId)`).
+  `markPromoted(id, paymentId)`, an unconditional update in both
+  repositories so stale markers can be repaired). The updated row
+  returned by `markPromoted` is verified: a null return or a returned
+  `promotedPaymentId` that is not the expected payment id is a 409
+  (`shadow-promotion-conflict`), never a reported success.
 
 Idempotency is therefore enforced at every layer: the unique partial
 index on `payments.provider_reference`, the
 `ON CONFLICT ... DO NOTHING` insert-and-fetch in `insertPromoted`,
-the `promoted_at`/`promoted_payment_id` link on the shadow row, and
-the already-promoted/exact-match short-circuits in `promote()`.
+the verified `promoted_at`/`promoted_payment_id` link on the shadow
+row, and the verified already-promoted/exact-match short-circuits in
+`promote()` (unverified markers fall through or conflict as above,
+and never produce a 200 with a null `paymentId`).
 Re-promoting the same shadow returns the same `paymentId` and
 creates no second live payment. Promotion never infers a method: a
 shadow row whose method was never present (the mapper leaves it
@@ -376,7 +414,11 @@ promotion does not guess.
 
 Visibility caveats: because a promoted payment is written with
 `is_simulated = false`, it **does** appear in `GET /api/payments`
-(and `GET /api/payments/:id`) as a succeeded payment. The browser UI,
+(and `GET /api/payments/:id`) as a succeeded payment. Its
+`payerLabel` — copied from the shadow row (the Lago customer name) —
+therefore becomes publicly readable via `GET /api/payments` as part
+of the live payment summary; promotion publishes that label, which
+operators must keep in mind before promoting a row. The browser UI,
 however, is simulated-only — it keeps only rows with
 `isSimulated === true` (`apps/web/src/ui.tsx`) — so a promoted
 payment is filtered out of the UI lists/counters and does not
