@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { hasValidBearer } from '../src/auth/bearer';
 import { assertValidReadTokenConfig, validateReadTokenConfig } from '../src/auth/read-access.guard';
-import { ACCESS_ATTEMPT_MAX_ATTEMPTS, ACCESS_ATTEMPT_MAX_TRACKED_KEYS, ACCESS_ATTEMPT_WINDOW_MS, AccessAttemptLimiter, accessClientKey } from '../src/auth/access-attempt-limiter';
+import { ACCESS_ATTEMPT_MAX_ATTEMPTS, ACCESS_ATTEMPT_MAX_TRACKED_KEYS, ACCESS_ATTEMPT_WINDOW_MS, AccessAttemptLimiter, MemorySharedAccessLimiter, accessClientKey } from '../src/auth/access-attempt-limiter';
 
 // AccessController (in module.ts) refuses to load without a storage
 // adapter; the dynamic import below only happens inside the controller
@@ -34,9 +34,9 @@ function errorInfo(error: unknown): { status: unknown; body: unknown } {
   return { status: failure.getStatus?.(), body: failure.getResponse?.() };
 }
 
-function captureError(run: () => unknown): unknown {
+async function captureError(run: () => Promise<unknown>): Promise<unknown> {
   try {
-    run();
+    await run();
   } catch (error) {
     return error;
   }
@@ -279,7 +279,7 @@ describe('AccessController rate limiting', () => {
       const { AccessController } = await import('../src/module');
       let now = 1_700_000_000_000;
       const limiter = new AccessAttemptLimiter({ now: () => now, maxAttempts: 3, windowMs: 300_000 });
-      const controller = new AccessController(limiter);
+      const controller = new AccessController(new MemorySharedAccessLimiter(limiter));
       const request = { headers: { 'x-forwarded-for': '203.0.113.9, 10.0.0.1' }, ip: '10.0.0.2' };
       const fakeResponse = () => {
         const headers: Record<string, string> = {};
@@ -288,20 +288,20 @@ describe('AccessController rate limiting', () => {
 
       for (let i = 0; i < 3; i += 1) {
         const response = fakeResponse();
-        const error = captureError(() => controller.access({ token: 'wrong-code' }, request as never, response as never));
+        const error = await captureError(() => controller.access({ token: 'wrong-code' }, request as never, response as never));
         assert.equal(errorInfo(error).status, 401);
         assert.equal(response.headers['Retry-After'], undefined);
       }
 
       // Fourth attempt from the same client is limited even with the right code.
       const limitedResponse = fakeResponse();
-      const limited = captureError(() => controller.access({ token: LONG_READ_TOKEN }, request as never, limitedResponse as never));
+      const limited = await captureError(() => controller.access({ token: LONG_READ_TOKEN }, request as never, limitedResponse as never));
       assert.equal(errorInfo(limited).status, 429);
       assert.deepEqual(errorInfo(limited).body, { error: 'access-rate-limited', message: 'Too many access attempts. Try again later.' });
       assert.equal(limitedResponse.headers['Retry-After'], '300');
 
       // A different client still reaches the token check.
-      const otherError = captureError(() => controller.access(
+      const otherError = await captureError(() => controller.access(
         { token: 'wrong-code' },
         { headers: { 'x-forwarded-for': '198.51.100.4' } } as never,
         fakeResponse() as never,
@@ -316,7 +316,7 @@ describe('AccessController rate limiting', () => {
       // After the window passes, the correct code unlocks again.
       now += 300_001;
       const okResponse = fakeResponse();
-      assert.deepEqual(controller.access({ token: LONG_READ_TOKEN }, request as never, okResponse as never), { required: true, unlocked: true });
+      assert.deepEqual(await controller.access({ token: LONG_READ_TOKEN }, request as never, okResponse as never), { required: true, unlocked: true });
       assert.match(okResponse.headers['Set-Cookie'], /^confetti_read=/);
 
       // With no read token configured, an exhausted limiter is skipped entirely.
@@ -325,9 +325,9 @@ describe('AccessController rate limiting', () => {
       for (let i = 0; i < ACCESS_ATTEMPT_MAX_ATTEMPTS; i += 1) exhausted.tryAcquire('10.0.0.1');
       assert.equal(exhausted.tryAcquire('10.0.0.1').allowed, false);
       delete process.env.CONFETTI_V2_READ_TOKEN;
-      const openController = new AccessController(exhausted);
+      const openController = new AccessController(new MemorySharedAccessLimiter(exhausted));
       assert.deepEqual(
-        openController.access({ token: 'anything' }, request as never, fakeResponse() as never),
+        await openController.access({ token: 'anything' }, request as never, fakeResponse() as never),
         { required: false, unlocked: true },
       );
     } finally {
@@ -349,15 +349,20 @@ describe('startup and frontend wiring', () => {
     assert.ok(validateAt < main.indexOf('app.listen('), 'validation must run before listen');
 
     const moduleSource = await readFile(new URL('../src/module.ts', import.meta.url), 'utf8');
-    assert.match(moduleSource, /constructor\(private readonly accessAttemptLimiter: AccessAttemptLimiter\)/);
-    assert.match(moduleSource, /provide:\s*AccessAttemptLimiter/);
+    assert.match(moduleSource, /constructor\(@Inject\(SHARED_ACCESS_LIMITER\) private readonly accessAttemptLimiter: SharedAccessLimiter/);
+    assert.match(moduleSource, /async access\(/);
+    assert.match(moduleSource, /await this\.accessAttemptLimiter\.tryAcquire\(accessClientKey\(request\)\)/);
+    assert.match(moduleSource, /provide:\s*SHARED_ACCESS_LIMITER/);
+    assert.match(moduleSource, /createSharedAccessLimiter\(pool, memoryStorage\)/);
     assert.match(moduleSource, /access-rate-limited/);
-    // ReadAccessGuard is wired to the same limiter singleton.
-    assert.match(moduleSource, /provide:\s*ReadAccessGuard[^}]*inject:\s*\[\s*AccessAttemptLimiter\s*\]/);
+    assert.match(moduleSource, /rateLimiter:/);
+    // ReadAccessGuard is wired to the same shared limiter singleton.
+    assert.match(moduleSource, /provide:\s*ReadAccessGuard[^}]*inject:\s*\[\s*SHARED_ACCESS_LIMITER\s*\]/);
     assert.match(moduleSource, /new ReadAccessGuard\(accessAttemptLimiter\)/);
 
     const guardSource = await readFile(new URL('../src/auth/read-access.guard.ts', import.meta.url), 'utf8');
-    assert.match(guardSource, /constructor\(private readonly accessAttemptLimiter: AccessAttemptLimiter/);
+    assert.match(guardSource, /async canActivate\(/);
+    assert.match(guardSource, /constructor\([\s\S]*?private readonly accessAttemptLimiter: SharedAccessLimiter \| AccessAttemptLimiter/);
     assert.match(guardSource, /tryAcquire\(`read:\$\{accessClientKey\(request\)\}`\)/);
     const validCheckAt = guardSource.indexOf('if (hasValidReadAccess(request, expected)) return true;');
     const limiterAt = guardSource.indexOf('this.accessAttemptLimiter.tryAcquire');

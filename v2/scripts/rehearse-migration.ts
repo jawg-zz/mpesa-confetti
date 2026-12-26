@@ -15,6 +15,7 @@ const MIGRATIONS: Array<{ file: string; version: string }> = [
   { file: '003_shadow_payments.sql', version: '003_shadow_payments' },
   { file: '004_shadow_promotion.sql', version: '004_shadow_promotion' },
   { file: '005_shadow_method_correction.sql', version: '005_shadow_method_correction' },
+  { file: '006_access_rate_limits.sql', version: '006_access_rate_limits' },
 ];
 
 const client = new Client({ connectionString });
@@ -31,6 +32,7 @@ try {
   if (!tableNames.includes('payments')) throw new Error('Migration verification failed: payments table missing.');
   if (!tableNames.includes('webhook_inbox')) throw new Error('Migration verification failed: webhook_inbox table missing.');
   if (!tableNames.includes('shadow_payments')) throw new Error('Migration verification failed: shadow_payments table missing.');
+  if (!tableNames.includes('access_rate_limits')) throw new Error('Migration verification failed: access_rate_limits table missing.');
   const shadowPromotionCheck = await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema='confetti_v2' AND table_name='shadow_payments' AND column_name IN ('promoted_at', 'promoted_payment_id') ORDER BY column_name");
   const shadowPromotionColumns = shadowPromotionCheck.rows.map((row: { column_name: string }) => row.column_name);
   if (!shadowPromotionColumns.includes('promoted_at')) throw new Error('Migration verification failed: shadow_promotion promoted_at column missing on shadow_payments.');
@@ -40,6 +42,11 @@ try {
   if (!shadowCorrectionColumns.includes('method_corrected_at')) throw new Error('Migration verification failed: shadow_method_correction method_corrected_at column missing on shadow_payments.');
   if (!shadowCorrectionColumns.includes('method_corrected_from')) throw new Error('Migration verification failed: shadow_method_correction method_corrected_from column missing on shadow_payments.');
   if (!shadowCorrectionColumns.includes('method_correction_note')) throw new Error('Migration verification failed: shadow_method_correction method_correction_note column missing on shadow_payments.');
+  const accessRateLimitCheck = await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema='confetti_v2' AND table_name='access_rate_limits' AND column_name IN ('client_key', 'window_start', 'window_expires_at', 'attempts') ORDER BY column_name");
+  const accessRateLimitColumns = accessRateLimitCheck.rows.map((row: { column_name: string }) => row.column_name);
+  for (const column of ['client_key', 'window_start', 'window_expires_at', 'attempts']) {
+    if (!accessRateLimitColumns.includes(column)) throw new Error(`Migration verification failed: access_rate_limits ${column} column missing.`);
+  }
   await client.query('ROLLBACK'); // rehearsal leaves no database changes behind
   console.log('Disposable migration rehearsal passed; transaction rolled back. Objects:', tableNames.join(', '));
 } catch (error) { await client.query('ROLLBACK'); throw error; } finally { await client.end(); }

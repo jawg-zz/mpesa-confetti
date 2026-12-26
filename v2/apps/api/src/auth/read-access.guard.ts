@@ -1,5 +1,5 @@
-import { HttpException, Injectable, UnauthorizedException, type CanActivate, type ExecutionContext } from '@nestjs/common';
-import { AccessAttemptLimiter, accessClientKey } from './access-attempt-limiter';
+import { HttpException, Inject, Injectable, UnauthorizedException, type CanActivate, type ExecutionContext } from '@nestjs/common';
+import { AccessAttemptLimiter, MemorySharedAccessLimiter, SHARED_ACCESS_LIMITER, accessClientKey, type SharedAccessLimiter } from './access-attempt-limiter';
 import { createHash, timingSafeEqual } from 'node:crypto';
 
 /** Structural request/response shapes — avoids a dependency on @types/express. */
@@ -137,9 +137,12 @@ function setRetryAfter(response: ReadAccessResponseLike | undefined | null, retr
 
 @Injectable()
 export class ReadAccessGuard implements CanActivate {
-  constructor(private readonly accessAttemptLimiter: AccessAttemptLimiter = new AccessAttemptLimiter()) {}
+  constructor(
+    @Inject(SHARED_ACCESS_LIMITER)
+    private readonly accessAttemptLimiter: SharedAccessLimiter | AccessAttemptLimiter = new MemorySharedAccessLimiter(),
+  ) {}
 
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const expected = getReadToken();
     if (!expected) return true;
     const request = context.switchToHttp().getRequest<ReadAccessRequestLike>();
@@ -147,7 +150,7 @@ export class ReadAccessGuard implements CanActivate {
     // so a valid token is never blocked by prior failed attempts (and
     // never consumes one).
     if (hasValidReadAccess(request, expected)) return true;
-    const attempt = this.accessAttemptLimiter.tryAcquire(`read:${accessClientKey(request)}`);
+    const attempt = await this.accessAttemptLimiter.tryAcquire(`read:${accessClientKey(request)}`);
     if (!attempt.allowed) {
       const http = context.switchToHttp();
       const response = typeof http.getResponse === 'function' ? http.getResponse<ReadAccessResponseLike>() : undefined;

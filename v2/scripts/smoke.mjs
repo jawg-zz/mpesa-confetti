@@ -80,7 +80,7 @@ try {
   web = launch(process.execPath, ['../../node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'], {}, path.join(root, 'apps/web'));
 
   const healthResponse = await waitFor(`${apiBase}/health`, api);
-  assert.deepEqual(await healthResponse.json(), { status: 'ok', mode: 'development' });
+  assert.deepEqual(await healthResponse.json(), { status: 'ok', mode: 'development', rateLimiter: 'memory' });
 
   const invalid = await fetch(`${apiBase}/payments`, {
     method: 'POST', headers: { 'content-type': 'application/json' },

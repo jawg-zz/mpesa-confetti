@@ -70,7 +70,9 @@ function positiveInt(value: number | undefined, fallback: number): number {
  * new key needs room, expired keys are pruned before the oldest
  * tracked key is evicted. The number of tracked client keys is hard
  * capped (`maxTrackedKeys`, default 10,000), so live keys cannot grow
- * the map unboundedly. State is per-process only (see docs).
+ * the map unboundedly. This synchronous class itself is per-process
+ * only; the shared PostgreSQL limiter (see docs / module wiring) is
+ * used whenever the explicit memory adapter is not selected.
  */
 @Injectable()
 export class AccessAttemptLimiter {
@@ -175,3 +177,67 @@ export class AccessAttemptLimiter {
     }
   }
 }
+
+export type AccessRateLimiterBackend = 'postgres' | 'memory';
+
+/**
+ * Narrow async limiter interface used by ReadAccessGuard and
+ * AccessController. Implementations: MemorySharedAccessLimiter
+ * (delegates to the synchronous AccessAttemptLimiter above, unchanged)
+ * and PostgresAccessAttemptLimiter (shared, DB-clock, atomic upsert).
+ */
+export interface SharedAccessLimiter {
+  readonly backend: AccessRateLimiterBackend;
+  tryAcquire(key: string | undefined | null): Promise<AccessAttemptResult>;
+}
+
+/** Alias names for the shared async limiter / store. */
+export type RateLimitStore = SharedAccessLimiter;
+export type AccessRateLimiter = SharedAccessLimiter;
+export type SharedRateLimiter = SharedAccessLimiter;
+
+/** Nest injection token for the shared async limiter. */
+export const SHARED_ACCESS_LIMITER = 'SHARED_ACCESS_LIMITER';
+export const ACCESS_RATE_LIMITER = SHARED_ACCESS_LIMITER;
+export const RATE_LIMIT_STORE = SHARED_ACCESS_LIMITER;
+
+/** Backend name for a limiter instance, falling back when unset (e.g. the sync class). */
+export function accessRateLimiterBackend(
+  limiter: unknown,
+  fallback: AccessRateLimiterBackend = 'memory',
+): AccessRateLimiterBackend {
+  const backend = (limiter as { backend?: unknown } | null | undefined)?.backend;
+  return backend === 'postgres' || backend === 'memory' ? backend : fallback;
+}
+
+/**
+ * Async memory wrapper delegating to the existing synchronous
+ * AccessAttemptLimiter, so the explicit local memory adapter (tests,
+ * smoke) behaves exactly as before.
+ */
+@Injectable()
+export class MemorySharedAccessLimiter implements SharedAccessLimiter {
+  readonly backend = 'memory' as const;
+  readonly limiter: AccessAttemptLimiter;
+
+  constructor(limiterOrOptions: AccessAttemptLimiter | AccessAttemptLimiterOptions = {}) {
+    this.limiter = limiterOrOptions instanceof AccessAttemptLimiter ? limiterOrOptions : new AccessAttemptLimiter(limiterOrOptions);
+  }
+
+  get maxAttempts(): number { return this.limiter.maxAttempts; }
+  get windowMs(): number { return this.limiter.windowMs; }
+  get maxTrackedKeys(): number { return this.limiter.maxTrackedKeys; }
+  get maxTrackedClientKeys(): number { return this.limiter.maxTrackedKeys; }
+  get size(): number { return this.limiter.size; }
+
+  async tryAcquire(key: string | undefined | null): Promise<AccessAttemptResult> {
+    return this.limiter.tryAcquire(key);
+  }
+
+  /** Alias for {@link tryAcquire}. */
+  async attempt(key: string | undefined | null): Promise<AccessAttemptResult> {
+    return this.tryAcquire(key);
+  }
+}
+
+export { MemorySharedAccessLimiter as MemoryAccessAttemptLimiter };

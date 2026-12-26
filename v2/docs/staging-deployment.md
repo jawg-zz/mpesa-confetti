@@ -8,7 +8,7 @@ This is an isolated staging recipe for the `v2/` workspace. It does not modify t
 - Staging-only `CONFETTI_V2_ADMIN_TOKEN` and `CONFETTI_V2_DB_PASSWORD` values. Compose refuses to start without them. Do not use production credentials. For local staging, copy `deploy/.env.example` to `deploy/.env` and replace both placeholders with unique long random values (for example, `openssl rand -hex 32`; hex is convenient for the database password used in `DATABASE_URL`). `.env` is ignored by the v2 Docker build context.
 - Optional `CONFETTI_V2_WEB_PORT` (defaults to `8080`). The browser-facing app and API health route are served on that port, at `/` and `/api/health` respectively.
 
-Compose starts a private PostgreSQL 16 service with a named v2 staging volume, waits for `pg_isready`, then starts the API. The API connects using `DATABASE_URL`, applies the idempotent additive `database/migrations/001_v2_foundation.sql`, `database/migrations/002_webhook_inbox.sql`, `database/migrations/003_shadow_payments.sql`, `database/migrations/004_shadow_promotion.sql`, and `database/migrations/005_shadow_method_correction.sql` migrations at startup, in order, and records all five versions (`001_v2_foundation`, `002_webhook_inbox`, `003_shadow_payments`, `004_shadow_promotion`, and `005_shadow_method_correction`) in `confetti_v2.schema_migrations`. Only objects in the `confetti_v2` schema are created; no legacy table is changed. The API binds `0.0.0.0:4101` inside Compose, not on the host. Health checks gate web startup.
+Compose starts a private PostgreSQL 16 service with a named v2 staging volume, waits for `pg_isready`, then starts the API. The API connects using `DATABASE_URL`, applies the idempotent additive `database/migrations/001_v2_foundation.sql`, `database/migrations/002_webhook_inbox.sql`, `database/migrations/003_shadow_payments.sql`, `database/migrations/004_shadow_promotion.sql`, `database/migrations/005_shadow_method_correction.sql`, and `database/migrations/006_access_rate_limits.sql` migrations at startup, in order, and records all six versions (`001_v2_foundation`, `002_webhook_inbox`, `003_shadow_payments`, `004_shadow_promotion`, `005_shadow_method_correction`, and `006_access_rate_limits`) in `confetti_v2.schema_migrations`. Only objects in the `confetti_v2` schema are created; no legacy table is changed. The API binds `0.0.0.0:4101` inside Compose, not on the host. Health checks gate web startup.
 
 ## Build and run
 
@@ -552,8 +552,15 @@ Access-attempt rate limiting:
 
 - When a read token is configured, both `POST /api/access` and failed
   `ReadAccessGuard` attempts on the payments routes are rate limited
-  in memory per client key: at most 10 attempts in a sliding
-  5-minute window. Guard failures are recorded under the separate
+  per client key: at most 10 attempts in a 5-minute window. In staging
+  this is a shared PostgreSQL-backed limiter (see below), not
+  per-process memory: the async `SharedAccessLimiter` is the
+  `PostgresAccessAttemptLimiter` backed by the `pg` Pool whenever
+  `CONFETTI_V2_STORAGE` is not `memory` (PostgreSQL persistence is
+  mandatory in staging, via `DATABASE_URL`), and the in-memory wrapper
+  — delegating to the unchanged synchronous `AccessAttemptLimiter` —
+  only when the explicit local memory adapter (`storage=memory`,
+  used by unit tests and smoke) is selected. Guard failures are recorded under the separate
   key `read:<clientKey>`, so direct token guessing against
   `GET`/`POST /api/payments*` (including the SSE route) cannot bypass
   the limiter by avoiding `/api/access`, and the two keyspaces do
@@ -567,36 +574,77 @@ Access-attempt rate limiting:
 - Once a client exceeds the window, further `POST /api/access`
   attempts and further unauthenticated payments-route attempts
   return `429 {"error":"access-rate-limited","message":"Too many access attempts. Try again later."}`
-  with a `Retry-After` header (seconds until the oldest attempt in
-  the window expires). Blocked attempts are not recorded, so they do
+  with a `Retry-After` header (seconds until the stored window
+  expires, at least 1). Blocked attempts are not recorded, so they do
   not extend the window and do not evict other tracked keys.
   `DELETE /api/access` is not rate limited.
-- Bounded memory: the limiter tracks at most 10,000 client keys by
-  default (a hard cap). Expired keys are pruned, and when a new key
-  would exceed the cap the oldest tracked key is evicted, so the
-  number of live keys — and therefore in-process memory — stays
-  bounded no matter how many distinct clients appear.
+- Bounded tracked keys: the shared limiter tracks at most 10,000
+  client keys by default (a hard cap in the `access_rate_limits`
+  table). Expired rows are deleted opportunistically (`DELETE ...
+  WHERE window_expires_at <= now()`), and rows beyond the cap are
+  deleted oldest-first (newest-first by `window_start`, then
+  `client_key`, skipping the newest 10,000 via `OFFSET`). Pruning runs on allowed attempts that start a
+  new/reset window and periodically thereafter; blocked attempts
+  never trigger pruning/eviction. Stale rows therefore cannot grow
+  the table unboundedly, and any remaining stale row expires within
+  its window: the next attempt for that key after expiry resets it.
 - The frontend `AccessGate` shows `Too many attempts. Try again
   shortly.` for a 429 response, distinct from the `Invalid access code`
   message shown for an invalid (401) code.
-- Per-process limitation: the counters live in API process memory, so
-  they reset on restart and are not shared between replicas (each
-  replica effectively allows its own 10 attempts per 5 minutes, for
-  both the `/api/access` keyspace and the guard's `read:` keyspace).
-  A multi-replica production deployment must therefore put rate
-  limiting at the edge or in a shared store (for example the ingress /
-  reverse proxy, or Redis) in front of all replicas. Production also
-  needs a trusted-proxy / real-IP setup: the API must be reachable
-  only through a trusted proxy that strips any client-supplied
+- Shared PostgreSQL limiter (multi-replica safe): migration
+  `006_access_rate_limits.sql` idempotently creates
+  `confetti_v2.access_rate_limits` (`client_key` text primary key —
+  including the guard's `read:<clientKey>` scope prefix — plus
+  `window_start`, `window_expires_at`, and `attempts`). Each attempt
+  is one atomic, parameterized upsert (`INSERT ... ON CONFLICT
+  (client_key) DO UPDATE ... WHERE window_expires_at <= now() OR
+  attempts < $max`): a new key inserts at 1, an expired window resets
+  to 1 with a fresh expiry, and a live window below the maximum
+  increments. Once `attempts >=` the maximum, the `WHERE` clause
+  prevents the update entirely, so a blocked attempt neither
+  increments the count nor extends the expiry (the empty `RETURNING`
+  is the blocked signal; `Retry-After` is then derived read-only from
+  the stored expiry versus database `now()`, at least 1 second,
+  within the same `tryAcquire` call, while the allowed path needs no
+  extra round trip for it). There is no SELECT-then-write race, so
+  concurrent calls are safe, and all window arithmetic uses the
+  database clock (`now()`), making replica clock skew irrelevant.
+  Counters are shared by all replicas and persist across API restarts
+  until their window expires/is pruned — each replica no longer gets
+  its own 10 attempts. `GET /api/health` exposes the active backend
+  as `rateLimiter: "postgres" | "memory"` for live verification
+  (staging/PostgreSQL shows `"postgres"`; the explicit local memory
+  adapter shows `"memory"`). This shared DB limiter does **not**
+  replace trusted-proxy / real-IP handling: production still needs a
+  trusted-proxy / real-IP setup where the API is reachable only
+  through a trusted proxy that strips any client-supplied
   `X-Forwarded-For` and appends the real client address (as the
   staging Nginx `$proxy_add_x_forwarded_for` does), and only that
   last appended hop is trusted as the client key. If a client can
   reach the API directly it can forge the whole header, so direct
   access must be prevented (network isolation / proxy-only ingress)
   and upstream proxies must not pass through a client-supplied
-  `X-Forwarded-For` untouched. This in-process limiter is a guessing
-  brake for the single-process staging stack, not a distributed
-  production control.
+  `X-Forwarded-For` untouched.
+
+Review caveats for the limiter above:
+
+- Window semantics: the PostgreSQL limiter uses a fixed window — the
+  first attempt starts a 5-minute window, blocked attempts do not
+  extend it, and the maximum is 10 attempts per window, so a burst
+  can straddle a window boundary. The in-memory test adapter keeps
+  its existing sliding window, so memory-mode tests differ slightly
+  at window boundaries.
+- Cap/prune accuracy: the 10,000-key cap and expired-row sweep above
+  are best-effort/opportunistic (fire-and-forget, throttled, never in
+  the request path, errors swallowed), not a strict invariant under
+  concurrent inserts. The table stays bounded in practice because
+  stale rows expire with the window and are swept.
+- Failure behaviour: if the limiter database query fails, `POST
+  /api/access` fails closed with 500 and invalid-token payment reads
+  fail closed too, while requests with valid read credentials are
+  unaffected because valid credentials are checked before the limiter.
+- Concurrent first-boot migration runs share the pre-existing
+  001-005 idempotent-migration race pattern.
 
 Unlocking / cookie session behaviour:
 
@@ -672,4 +720,4 @@ This leaves the named staging database volume in place. Removing it is destructi
 
 ## Staging-only limitations and no cutover
 
-This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider payment verification or live payment processing: the Lago webhook inbox above only verifies signatures and stores events durably, and the admin-triggered step above (or the explicitly enabled background worker) only projects selected verified events into the separate shadow table. The optional background worker above is the only polling path, and it only projects selected verified events into the separate shadow table via the same `processPending(20)` logic; neither processing nor the worker creates a live payment. The only shadow-to-live path is the explicit, separately flag-gated admin promotion endpoint above (`CONFETTI_V2_LAGO_PROMOTION`, default off, non-production only), which copies a validated shadow row into the live payments table with `is_simulated=false` and emits no SSE event; it still does not verify funds with any provider. There is also no production authentication/session design, TLS/ingress, shared or edge rate limiting (only the per-process `/api/access` and read-guard limiters above), production secret manager, or operational approval. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use.
+This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider payment verification or live payment processing: the Lago webhook inbox above only verifies signatures and stores events durably, and the admin-triggered step above (or the explicitly enabled background worker) only projects selected verified events into the separate shadow table. The optional background worker above is the only polling path, and it only projects selected verified events into the separate shadow table via the same `processPending(20)` logic; neither processing nor the worker creates a live payment. The only shadow-to-live path is the explicit, separately flag-gated admin promotion endpoint above (`CONFETTI_V2_LAGO_PROMOTION`, default off, non-production only), which copies a validated shadow row into the live payments table with `is_simulated=false` and emits no SSE event; it still does not verify funds with any provider. There is also no production authentication/session design, TLS/ingress, edge rate limiting, production secret manager, or operational approval. Access-attempt rate limiting is no longer per-process only: in staging (whenever `CONFETTI_V2_STORAGE` is not `memory`) the `/api/access` and read-guard limiters share the PostgreSQL-backed store described above (migration 006, database-clock `now()`, one atomic upsert per attempt, blocked attempts do not mutate the row, 10,000-key cap/prune with stale rows expiring within their window, and `rateLimiter` reported by `GET /api/health`), so multiple API replicas share the same limits; the memory wrapper remains only for the explicit local memory adapter. That shared DB limiter still does not replace trusted-proxy / real-IP handling (see the rate-limiting note above) or a production edge/ingress design. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use.
