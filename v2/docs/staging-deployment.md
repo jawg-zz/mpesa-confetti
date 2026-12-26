@@ -145,15 +145,16 @@ Authorization: Bearer <CONFETTI_V2_ADMIN_TOKEN>
 ```
 
 Both shadow endpoints require the same `CONFETTI_V2_ADMIN_TOKEN`
-bearer as the other admin routes. The process endpoint returns 404
-unless `CONFETTI_V2_LAGO_SHADOW_PROCESSING === "true"` and
-`NODE_ENV !== "production"`. It processes up to 20 pending inbox rows
+bearer as the other admin routes (a missing/invalid bearer returns
+401), and both return 404 unless
+`CONFETTI_V2_LAGO_SHADOW_PROCESSING === "true"` and
+`NODE_ENV !== "production"`. The process endpoint processes up to 20 pending inbox rows
 and returns counts as
 `{"claimed": <n>, "stored": <n>, "duplicates": <n>, "ignored": <n>, "errors": <n>}`.
 The Compose staging recipe passes the flag through from the
 environment (`CONFETTI_V2_LAGO_SHADOW_PROCESSING`, Compose default
-`false`); set it to `"true"` in the staging environment to enable the
-endpoint. This flag is separate from `CONFETTI_V2_LAGO_WEBHOOKS`,
+`false`); set it to `"true"` in the staging environment to enable
+both shadow endpoints. This flag is separate from `CONFETTI_V2_LAGO_WEBHOOKS`,
 which only enables event ingestion.
 
 Per claimed row, the processor claims pending rows with
@@ -161,9 +162,14 @@ Per claimed row, the processor claims pending rows with
 stale and reclaimable, and each claim increments `attempts`), runs a
 pure mapper, inserts any shadow candidate, and marks the inbox row
 processed (`processed_at = now()`, `processing_result` set to
-`mapped`, `ignored`, or `error`, with `last_error` recording the
-ignore reason or error message). A failure on one row is counted as
-an error and marked `error`; it never aborts the batch.
+`mapped` or `ignored`, with `last_error` recording the ignore
+reason). A failure on one row (e.g. a transient shadow insert
+failure) is counted as an error and recorded via the inbox
+repository's `markFailed` handling: the row stays unprocessed with
+`locked_at` cleared and `last_error` set so a later run can retry
+it, and only on attempt >= 5 (`attempts` is incremented on each
+claim) is it marked processed with `processing_result = 'error'`
+and `last_error` set. A failure never aborts the batch.
 
 The mapper is deliberately strict and never guesses:
 
@@ -172,12 +178,14 @@ The mapper is deliberately strict and never guesses:
 - `payment_status` must be present and, case-insensitively, be
   `succeeded` or `paid`; anything else (e.g. `pending`, `failed`) is
   ignored.
-- The provider reference is `invoice.lago_id` or `invoice.id` and
-  must be a non-empty string.
+- The provider reference is `invoice.lago_id` or `invoice.id`,
+  trimmed, and must be a non-empty string after trimming.
 - `total_amount_cents` must be an integer in
   `100..100000000` and is mapped directly to `amount_minor`.
-- Currency must be absent or `KES` (it is stored as `KES`); any other
-  currency is ignored.
+- Currency must be explicitly `KES` (case-insensitive, trimmed; it
+  is stored as `KES`). A missing currency is ignored as
+  `missing-currency` rather than defaulting to `KES`; any other
+  currency is ignored as unsupported.
 - The payer label comes from `invoice.customer.name` or
   `event.customer.name` when a non-empty string, else null;
   `organization_id` and the event type (`webhook_type`/`webhookType`)
@@ -197,7 +205,9 @@ and changes nothing.
 
 `GET /api/admin/shadow-payments` returns
 `{"total": <number>, "rows": [<most recent 20>]}` behind the admin
-bearer. Each row exposes only allowlisted safe fields (`id`,
+bearer, gated by the same
+`CONFETTI_V2_LAGO_SHADOW_PROCESSING === "true"` and non-production
+check as the process endpoint (404 when disabled). Each row exposes only allowlisted safe fields (`id`,
 `provider`, `providerReference`, `status`, `method`, `amountMinor`,
 `currency`, `payerLabel`, `organizationId`, `eventType`,
 `sourceWebhookId`, `createdAt`) — never the raw webhook payload.

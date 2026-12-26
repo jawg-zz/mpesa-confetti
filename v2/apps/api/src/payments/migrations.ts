@@ -31,6 +31,6 @@ export async function applyV2Migrations(
     const file = migration.file === MIGRATIONS[0].file ? firstMigrationFile : migration.file;
     const sql = await readFile(path.join(migrationsDir, file), 'utf8');
     await pool.query(sql);
-    await pool.query(`INSERT INTO confetti_v2.schema_migrations(version) VALUES ('${migration.version}') ON CONFLICT (version) DO NOTHING`);
+    await pool.query('INSERT INTO confetti_v2.schema_migrations(version) VALUES ($1) ON CONFLICT (version) DO NOTHING', [migration.version]);
   }
 }

@@ -1,4 +1,5 @@
 import {
+  MAX_PROCESSING_ATTEMPTS,
   deriveUniqueKey,
   sanitizeClaimLimit,
   type ClaimedWebhookInboxRow,
@@ -85,6 +86,39 @@ export class MemoryWebhookInboxRepository implements WebhookInboxRepository {
     row.processingResult = result;
     row.lastError = error ?? null;
     row.lockedAt = null;
+  }
+
+  /**
+   * Records a processing failure without losing the row: below
+   * MAX_PROCESSING_ATTEMPTS the row stays unprocessed (processedAt
+   * untouched) with its lock cleared and lastError set, so the next
+   * claim can retry it immediately; on attempt >= the limit it is
+   * marked processed with processingResult 'error'.
+   */
+  async markFailed(id: number | string, error?: string | null): Promise<void> {
+    const row = this.rowsById.get(String(id));
+    if (!row) return;
+    row.lastError = error ?? null;
+    row.lockedAt = null;
+    if (row.attempts >= MAX_PROCESSING_ATTEMPTS) {
+      row.processedAt = new Date();
+      row.processingResult = 'error';
+    }
+  }
+
+  /** Alias for markFailed(). */
+  async recordFailure(id: number | string, error?: string | null): Promise<void> {
+    return this.markFailed(id, error);
+  }
+
+  /** Alias for markFailed(). */
+  async recordProcessingFailure(id: number | string, error?: string | null): Promise<void> {
+    return this.markFailed(id, error);
+  }
+
+  /** Alias for markFailed(). */
+  async markProcessingFailed(id: number | string, error?: string | null): Promise<void> {
+    return this.markFailed(id, error);
   }
 }
 

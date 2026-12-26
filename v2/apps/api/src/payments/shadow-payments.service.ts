@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { WebhookInboxRepository } from '../webhooks/repository';
+import { MAX_PROCESSING_ATTEMPTS, type WebhookInboxRepository } from '../webhooks/repository';
 import { mapLagoEventToShadowPayment } from './shadow-mapper';
 import type {
   ShadowPaymentCandidate,
@@ -53,17 +53,62 @@ function isDuplicate(result: ShadowPaymentInsertResult | boolean | string | null
 }
 
 /**
+ * Records a failed row via the repository's dedicated failure method
+ * when available: the repository keeps the row unprocessed with
+ * locked_at cleared and last_error set for retry, and only marks it
+ * processed/'error' once attempts reaches MAX_PROCESSING_ATTEMPTS.
+ * The shipped memory and PostgreSQL repositories both implement
+ * markFailed; the alias names are probed for other repositories, and
+ * repositories with no failure method fall back to deciding from an
+ * attempts value on the claimed row (or the tracked failure count)
+ * so the row is only marked processed/error at the limit.
+ */
+async function recordProcessingFailure(
+  inbox: WebhookInboxRepository,
+  row: { id: number | string; attempts?: unknown },
+  failureAttempts: Map<string, number>,
+  message: string,
+): Promise<void> {
+  const candidate = inbox as unknown as Record<string, unknown>;
+  for (const name of ['markFailed', 'recordFailure', 'recordProcessingFailure', 'markProcessingFailed'] as const) {
+    const method = candidate[name];
+    if (typeof method === 'function') {
+      await (method as (id: number | string, error?: string | null) => Promise<void>).call(inbox, row.id, message);
+      return;
+    }
+  }
+  const claimedAttempts = typeof row.attempts === 'number' && Number.isFinite(row.attempts) ? row.attempts : null;
+  const tracked = (failureAttempts.get(String(row.id)) ?? 0) + 1;
+  failureAttempts.set(String(row.id), tracked);
+  const attempts = claimedAttempts ?? tracked;
+  if (attempts >= MAX_PROCESSING_ATTEMPTS) {
+    failureAttempts.delete(String(row.id));
+    await inbox.markProcessed(row.id, 'error', message);
+  }
+  // Below the limit there is no generic release operation on older
+  // repositories: leaving the row unprocessed (its lock clears via
+  // the repository failure path above, or via stale-lock reclaim)
+  // is what keeps it retryable instead of being lost as processed.
+}
+
+/**
  * Admin-triggered, idempotent processing of verified Lago inbox rows
  * into the separate shadow-payments table. There is deliberately no
  * background polling/worker here: an operator calls processPending
  * (via the admin endpoint) and each claimed row is marked processed
- * with a `mapped` / `ignored` / `error` result. A failure on one row
- * is counted and marked `error`; it never aborts the batch and never
- * throws out of processPending for an individual bad row. Shadow
- * rows are never published to the live payment feed.
+ * with a `mapped` / `ignored` result on success/ignore. A failure on
+ * one row (e.g. a transient shadow insert failure) is counted as an
+ * error but stays unprocessed -- locked_at cleared, last_error set --
+ * so a later run can retry it; only on attempt >= 5 is it marked
+ * processed with an `error` result. A failure never aborts the batch
+ * and never throws out of processPending for an individual bad row.
+ * Shadow rows are never published to the live payment feed.
  */
 @Injectable()
 export class ShadowPaymentsService {
+  /** Failure counts used only for repositories without markFailed(). */
+  private readonly failureAttempts = new Map<string, number>();
+
   constructor(
     private readonly inbox: WebhookInboxRepository,
     private readonly shadows: ShadowPaymentRepository,
@@ -103,7 +148,7 @@ export class ShadowPaymentsService {
       } catch (error) {
         counts.errors += 1;
         try {
-          await this.inbox.markProcessed(row.id, 'error', errorMessage(error));
+          await recordProcessingFailure(this.inbox, row, this.failureAttempts, errorMessage(error));
         } catch {
           // Never throw for an individual bad row; the row stays
           // locked until its lock goes stale and it can be reclaimed.

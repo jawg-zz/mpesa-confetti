@@ -27,11 +27,33 @@ export type ClaimedWebhookRow = ClaimedWebhookInboxRow;
 
 export type WebhookProcessingResult = 'mapped' | 'ignored' | 'error';
 
+/** Attempts after which a failed processing row is marked processed error. */
+export const MAX_PROCESSING_ATTEMPTS = 5;
+export const WEBHOOK_INBOX_MAX_ATTEMPTS = MAX_PROCESSING_ATTEMPTS;
+export const SHADOW_PROCESSING_MAX_ATTEMPTS = MAX_PROCESSING_ATTEMPTS;
+
 export interface WebhookInboxRepository {
   enqueue(input: WebhookInboxEnqueueInput): Promise<WebhookInboxEnqueueResult>;
   stats(): Promise<WebhookInboxStats>;
   claimPending(limit?: number): Promise<ClaimedWebhookInboxRow[]>;
   markProcessed(id: number | string, result: string, error?: string | null): Promise<void>;
+  /**
+   * Records a transient/strict processing failure for a claimed row.
+   * Implementations keep the row unprocessed (processed_at remains
+   * null) with locked_at cleared and last_error set so it can be
+   * retried, until the attempt count reaches
+   * MAX_PROCESSING_ATTEMPTS; on that attempt the row is marked
+   * processed with processing_result = 'error'. Optional here for
+   * backwards compatibility with minimal repository fakes; the
+   * shipped memory and PostgreSQL repositories both implement it.
+   */
+  markFailed?(id: number | string, error?: string | null): Promise<void>;
+  /** Alias for markFailed(), accepted by the shadow service. */
+  recordFailure?(id: number | string, error?: string | null): Promise<void>;
+  /** Alias for markFailed(), accepted by the shadow service. */
+  recordProcessingFailure?(id: number | string, error?: string | null): Promise<void>;
+  /** Alias for markFailed(), accepted by the shadow service. */
+  markProcessingFailed?(id: number | string, error?: string | null): Promise<void>;
 }
 
 /** Normalizes an optional limit: undefined/non-finite -> fallback, never negative. */

@@ -55,6 +55,7 @@ describe('Lago shadow mapper', () => {
           lago_id: 'inv-payable-1',
           payment_status: 'PAID',
           total_amount_cents: 100,
+          currency: ' kes ',
           customer: { name: 'Payable Payer' },
         },
       },
@@ -62,7 +63,7 @@ describe('Lago shadow mapper', () => {
     assert.equal(result.kind, 'mapped');
     assert.equal(result.candidate?.providerReference, 'inv-payable-1');
     assert.equal(result.candidate?.amountMinor, 100);
-    assert.equal(result.candidate?.currency, 'KES', 'absent currency defaults to KES');
+    assert.equal(result.candidate?.currency, 'KES', 'explicit kes currency maps to KES case-insensitively after trimming');
     assert.equal(result.candidate?.payerLabel, 'Payable Payer');
     assert.equal(result.candidate?.eventType, 'payment.succeeded');
     assert.equal(result.candidate?.organizationId, null);
@@ -72,7 +73,7 @@ describe('Lago shadow mapper', () => {
     const result = mapLagoEventToShadowPayment({
       organization_id: 123,
       customer: { name: 'Event Customer' },
-      invoice: { id: 'inv-fallback-id', payment_status: 'Succeeded', total_amount_cents: 100000000 },
+      invoice: { id: 'inv-fallback-id', payment_status: 'Succeeded', total_amount_cents: 100000000, currency: 'KES' },
     });
     assert.equal(result.kind, 'mapped');
     assert.equal(result.candidate?.providerReference, 'inv-fallback-id');
@@ -120,6 +121,26 @@ describe('Lago shadow mapper', () => {
     assert.equal(empty.kind, 'ignored', 'an empty lago_id is not a provider reference');
   });
 
+  it('trims invoice.lago_id/invoice.id before using them as provider reference', () => {
+    const spacedLagoId = mapLagoEventToShadowPayment(
+      succeededEvent({ invoice: succeededInvoice({ lago_id: '  inv-spaced  ' }) }),
+    );
+    assert.equal(spacedLagoId.kind, 'mapped');
+    assert.equal(spacedLagoId.candidate?.providerReference, 'inv-spaced', 'lago_id is trimmed');
+
+    const spacedId = mapLagoEventToShadowPayment({
+      invoice: {
+        lago_id: '   ',
+        id: '  inv-id-spaced ',
+        payment_status: 'succeeded',
+        total_amount_cents: 2500,
+        currency: 'KES',
+      },
+    });
+    assert.equal(spacedId.kind, 'mapped');
+    assert.equal(spacedId.candidate?.providerReference, 'inv-id-spaced', 'a blank lago_id falls back to a trimmed invoice.id');
+  });
+
   it('ignores missing, non-integer, string, and out-of-range amounts', () => {
     for (const amount of [undefined, null, '2500', 2500.5, 99, 100000001, Number.NaN]) {
       const result = mapLagoEventToShadowPayment(succeededEvent({ invoice: succeededInvoice({ total_amount_cents: amount }) }));
@@ -128,13 +149,30 @@ describe('Lago shadow mapper', () => {
     }
   });
 
-  it('ignores unsupported currency but maps absent currency to KES', () => {
+  it('requires explicit KES currency: missing currency is missing-currency and any other currency is unsupported', () => {
     const dollars = mapLagoEventToShadowPayment(succeededEvent({ invoice: succeededInvoice({ currency: 'USD' }) }));
     assert.equal(dollars.kind, 'ignored');
     assert.match(dollars.reason ?? '', /unsupported-currency/);
     const absent = mapLagoEventToShadowPayment(succeededEvent({ invoice: succeededInvoice({ currency: undefined }) }));
-    assert.equal(absent.kind, 'mapped', 'absent currency is allowed');
-    assert.equal(absent.candidate?.currency, 'KES');
+    assert.equal(absent.kind, 'ignored', 'absent currency is not defaulted to KES');
+    assert.equal(absent.reason, 'missing-currency');
+    assert.equal(absent.candidate, null);
+    const noCurrencyField = mapLagoEventToShadowPayment({
+      invoice: { lago_id: 'inv-no-currency', payment_status: 'succeeded', total_amount_cents: 2500 },
+    });
+    assert.equal(noCurrencyField.kind, 'ignored');
+    assert.equal(noCurrencyField.reason, 'missing-currency');
+    for (const missing of [null, '   ']) {
+      const result = mapLagoEventToShadowPayment(succeededEvent({ invoice: succeededInvoice({ currency: missing }) }));
+      assert.equal(result.kind, 'ignored', `currency ${JSON.stringify(missing)} is missing`);
+      assert.equal(result.reason, 'missing-currency');
+    }
+    const numeric = mapLagoEventToShadowPayment(succeededEvent({ invoice: succeededInvoice({ currency: 123 }) }));
+    assert.equal(numeric.kind, 'ignored');
+    assert.equal(numeric.reason, 'unsupported-currency');
+    const explicitLower = mapLagoEventToShadowPayment(succeededEvent({ invoice: succeededInvoice({ currency: ' kes ' }) }));
+    assert.equal(explicitLower.kind, 'mapped', 'explicit KES is accepted case-insensitively after trimming');
+    assert.equal(explicitLower.candidate?.currency, 'KES');
   });
 });
 
@@ -207,7 +245,7 @@ describe('shadow payments service (memory processor)', () => {
     const service = new ShadowPaymentsService(inbox, shadows);
     await inbox.enqueue({
       provider: 'lago',
-      payload: { payment: { payable: { lago_id: 'inv-payable-9', payment_status: 'paid', total_amount_cents: 500 } } },
+      payload: { payment: { payable: { lago_id: 'inv-payable-9', payment_status: 'paid', total_amount_cents: 500, currency: 'KES' } } },
     });
     await inbox.enqueue({
       provider: 'lago',
@@ -236,20 +274,24 @@ describe('shadow payments service (memory processor)', () => {
     });
     await inbox.enqueue({
       provider: 'lago',
-      payload: succeededEvent({ invoice: { lago_id: 'inv-no-amount', payment_status: 'succeeded' } }),
+      payload: succeededEvent({ invoice: { lago_id: 'inv-no-amount', payment_status: 'succeeded', currency: 'KES' } }),
+    });
+    await inbox.enqueue({
+      provider: 'lago',
+      payload: succeededEvent({ invoice: { lago_id: 'inv-no-currency', payment_status: 'succeeded', total_amount_cents: 2500 } }),
     });
     await inbox.enqueue({
       provider: 'lago',
       payload: succeededEvent({ invoice: succeededInvoice({ lago_id: 'inv-usd', currency: 'USD' }) }),
     });
 
-    assert.deepEqual(await service.processPending(), { claimed: 3, stored: 0, duplicates: 0, ignored: 3, errors: 0 });
+    assert.deepEqual(await service.processPending(), { claimed: 4, stored: 0, duplicates: 0, ignored: 4, errors: 0 });
     assert.deepEqual(await shadows.stats(), { total: 0 });
     assert.deepEqual(await shadows.list(20), []);
-    assert.deepEqual(await inbox.stats(), { total: 3, pending: 0 });
+    assert.deepEqual(await inbox.stats(), { total: 4, pending: 0 });
   });
 
-  it('never throws for an individual bad row: insert failures are counted and marked error', async () => {
+  it('never throws for an individual bad row: first insert failures leave rows pending for retry', async () => {
     const inbox = new MemoryWebhookInboxRepository();
     const shadows = new MemoryShadowPaymentRepository();
     shadows.insert = async () => { throw new Error('shadow store unavailable'); };
@@ -262,7 +304,71 @@ describe('shadow payments service (memory processor)', () => {
 
     const result = await service.processPending();
     assert.deepEqual(result, { claimed: 2, stored: 0, duplicates: 0, ignored: 0, errors: 2 });
-    assert.deepEqual(await inbox.stats(), { total: 2, pending: 0 }, 'error rows are marked processed with the error recorded');
+    assert.deepEqual(
+      await inbox.stats(),
+      { total: 2, pending: 2 },
+      'a first failure stays unprocessed (locked_at cleared, last_error set) instead of being marked processed and lost, so it can be retried',
+    );
+    assert.deepEqual(await shadows.stats(), { total: 0 });
+  });
+
+  it('transient failure then success stores the shadow row on retry', async () => {
+    const inbox = new MemoryWebhookInboxRepository();
+    const shadows = new MemoryShadowPaymentRepository();
+    const originalInsert = shadows.insert.bind(shadows);
+    shadows.insert = async () => { throw new Error('shadow store unavailable'); };
+    const service = new ShadowPaymentsService(inbox, shadows);
+    await inbox.enqueue({ provider: 'lago', payload: succeededEvent() });
+
+    assert.deepEqual(await service.processPending(), { claimed: 1, stored: 0, duplicates: 0, ignored: 0, errors: 1 });
+    assert.deepEqual(await inbox.stats(), { total: 1, pending: 1 }, 'the transiently failed row is pending again immediately (its lock was cleared)');
+    assert.deepEqual(await shadows.stats(), { total: 0 });
+
+    shadows.insert = originalInsert;
+    assert.deepEqual(
+      await service.processPending(),
+      { claimed: 1, stored: 1, duplicates: 0, ignored: 0, errors: 0 },
+      'the retry claims the same row again and stores the shadow payment',
+    );
+    assert.deepEqual(await inbox.stats(), { total: 1, pending: 0 });
+    assert.deepEqual(await shadows.stats(), { total: 1 });
+    const rows = await shadows.list(20);
+    assert.equal(rows[0].providerReference, 'inv-1');
+    assert.equal(rows[0].amountMinor, 2500);
+  });
+
+  it('after 5 attempts a failing row becomes processed error and is not claimed again', async () => {
+    const inbox = new MemoryWebhookInboxRepository();
+    const shadows = new MemoryShadowPaymentRepository();
+    shadows.insert = async () => { throw new Error('shadow store unavailable'); };
+    const service = new ShadowPaymentsService(inbox, shadows);
+    await inbox.enqueue({ provider: 'lago', payload: succeededEvent() });
+
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      assert.deepEqual(
+        await service.processPending(),
+        { claimed: 1, stored: 0, duplicates: 0, ignored: 0, errors: 1 },
+        `attempt ${attempt} is counted as before (result shape unchanged)`,
+      );
+      assert.deepEqual(
+        await inbox.stats(),
+        { total: 1, pending: 1 },
+        `attempt ${attempt} (< 5) leaves the row unprocessed for retry`,
+      );
+    }
+
+    assert.deepEqual(await service.processPending(), { claimed: 1, stored: 0, duplicates: 0, ignored: 0, errors: 1 });
+    assert.deepEqual(
+      await inbox.stats(),
+      { total: 1, pending: 0 },
+      'on attempt >= 5 the row is marked processed with processing_result error (last_error recorded)',
+    );
+    assert.deepEqual(await shadows.stats(), { total: 0 });
+    assert.deepEqual(
+      await service.processPending(),
+      { claimed: 0, stored: 0, duplicates: 0, ignored: 0, errors: 0 },
+      'an exhausted row is never claimed again',
+    );
   });
 
   it('honors the limit and leaves the rest pending for a later run', async () => {
@@ -378,6 +484,28 @@ describe('shadow repositories and inbox claiming (PostgreSQL parameterization)',
     assert.match(mark.sql, /processing_result = \$2/);
     assert.match(mark.sql, /last_error = \$3/);
     assert.deepEqual(mark.values, [3, 'mapped', null]);
+  });
+
+  it('markFailed keeps a row unprocessed for retry until attempt 5, which marks it processed error, with parameterized SQL', async () => {
+    const calls: Array<{ sql: string; values?: unknown[] }> = [];
+    const fakePool = {
+      query: async (sql: string, values?: unknown[]) => {
+        calls.push({ sql, values });
+        return { rows: [], rowCount: 1 };
+      },
+    } as never;
+    const repository = new PostgresWebhookInboxRepository(fakePool);
+
+    await repository.markFailed(3, 'shadow store unavailable');
+    const call = calls.at(-1);
+    assert.match(call?.sql ?? '', /UPDATE confetti_v2\.webhook_inbox/);
+    assert.match(call?.sql ?? '', /locked_at = NULL/, 'the lock is cleared so the row can be retried immediately');
+    assert.match(call?.sql ?? '', /last_error = \$2/, 'last_error records the failure');
+    assert.match(call?.sql ?? '', /processed_at = CASE WHEN attempts >= \$3 THEN now\(\) ELSE processed_at END/, 'below 5 attempts the row stays unprocessed');
+    assert.match(call?.sql ?? '', /processing_result = CASE WHEN attempts >= \$3 THEN 'error' ELSE processing_result END/, 'only on attempt >= 5 is the result the processed error outcome');
+    assert.match(call?.sql ?? '', /WHERE id = \$1/);
+    assert.deepEqual(call?.values, [3, 'shadow store unavailable', 5]);
+    assert.ok(!(call?.sql ?? '').includes('shadow store unavailable'), 'the error is passed as a parameter, never interpolated');
   });
 
   it('memory inbox claim locks rows until marked processed', async () => {

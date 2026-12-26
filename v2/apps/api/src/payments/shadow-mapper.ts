@@ -4,10 +4,13 @@ import type { ShadowPaymentCandidate } from './shadow.repository';
  * Pure mapper from a verified Lago event to a shadow-payment candidate.
  *
  * It never guesses: a non-success status, a missing/non-object invoice,
- * a missing provider reference, an invalid amount, or an unsupported
- * currency all yield an `ignored` result carrying a machine-readable
- * reason instead of a candidate. `method` stays null unless a clear
- * string payment method is present on the event/invoice.
+ * a missing provider reference, an invalid amount, a missing currency,
+ * or an unsupported currency all yield an `ignored` result carrying a
+ * machine-readable reason instead of a candidate. Currency must be
+ * explicit: missing currency is ignored as `missing-currency` rather
+ * than defaulting to KES, and only an explicit KES (case-insensitive,
+ * trimmed) is mapped. `method` stays null unless a clear string
+ * payment method is present on the event/invoice.
  */
 export type LagoShadowMappingResult =
   | {
@@ -48,10 +51,6 @@ function ignored(reason: string): LagoShadowMappingResult {
 
 function mapped(candidate: ShadowPaymentCandidate): LagoShadowMappingResult {
   return { kind: 'mapped', status: 'mapped', mapped: true, ignored: false, reason: null, candidate, shadowPayment: candidate, value: candidate };
-}
-
-function nonEmptyString(value: unknown): string | null {
-  return typeof value === 'string' && value.trim() !== '' ? value : null;
 }
 
 function trimmedNonEmptyString(value: unknown): string | null {
@@ -115,7 +114,7 @@ export function mapLagoEventToShadowPayment(event: unknown): LagoShadowMappingRe
   const status = typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : '';
   if (status !== 'succeeded' && status !== 'paid') return ignored('payment-not-succeeded');
 
-  const providerReference = nonEmptyString(invoice.lago_id) ?? nonEmptyString(invoice.id);
+  const providerReference = trimmedNonEmptyString(invoice.lago_id) ?? trimmedNonEmptyString(invoice.id);
   if (providerReference === null) return ignored('missing-provider-reference');
 
   const amount = invoice.total_amount_cents;
@@ -129,10 +128,15 @@ export function mapLagoEventToShadowPayment(event: unknown): LagoShadowMappingRe
   }
 
   const rawCurrency = currencyOf(event, invoice);
-  if (rawCurrency !== undefined) {
-    if (typeof rawCurrency !== 'string' || rawCurrency.trim().toUpperCase() !== 'KES') {
-      return ignored('unsupported-currency');
-    }
+  if (
+    rawCurrency === undefined
+    || rawCurrency === null
+    || (typeof rawCurrency === 'string' && rawCurrency.trim() === '')
+  ) {
+    return ignored('missing-currency');
+  }
+  if (typeof rawCurrency !== 'string' || rawCurrency.trim().toUpperCase() !== 'KES') {
+    return ignored('unsupported-currency');
   }
 
   const invoiceCustomer = isRecord(invoice.customer) ? invoice.customer : null;

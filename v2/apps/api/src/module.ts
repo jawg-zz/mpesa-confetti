@@ -52,6 +52,7 @@ class WebhookInboxService {
   stats() { return this.inbox.stats(); }
   claimPending(limit?: number) { return this.inbox.claimPending(limit); }
   markProcessed(id: number | string, result: string, error?: string | null) { return this.inbox.markProcessed(id, result, error); }
+  markFailed(id: number | string, error?: string | null) { return this.inbox.markFailed?.(id, error); }
 }
 
 function webhookTypeFrom(value: unknown): string | null {
@@ -115,6 +116,9 @@ function authorizeAdmin(authorization?: string) {
   }
   @Get('shadow-payments') shadowPaymentList(@Headers('authorization') authorization?: string) {
     authorizeAdmin(authorization);
+    if (process.env.CONFETTI_V2_LAGO_SHADOW_PROCESSING !== 'true' || process.env.NODE_ENV === 'production') {
+      throw new NotFoundException({ error: 'shadow-processing-disabled' });
+    }
     return this.shadowPayments.listRecent(20);
   }
   @Post('shadow-payments/process') @HttpCode(200) async processShadowPayments(@Headers('authorization') authorization?: string) {

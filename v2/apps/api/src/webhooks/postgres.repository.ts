@@ -1,5 +1,6 @@
 import type { Pool } from 'pg';
 import {
+  MAX_PROCESSING_ATTEMPTS,
   deriveUniqueKey,
   sanitizeClaimLimit,
   type ClaimedWebhookInboxRow,
@@ -67,6 +68,43 @@ export class PostgresWebhookInboxRepository implements WebhookInboxRepository {
       'UPDATE confetti_v2.webhook_inbox SET processed_at = now(), processing_result = $2, last_error = $3, locked_at = NULL WHERE id = $1',
       [id, result, error ?? null],
     );
+  }
+
+  /**
+   * Records a processing failure without losing the row on a
+   * transient error: the lock is always cleared and last_error is
+   * always set, but processed_at/processing_result are only set
+   * (now() / 'error') once attempts has reached
+   * MAX_PROCESSING_ATTEMPTS. Below that limit the row stays
+   * unprocessed and reclaimable for retry. The decision is made
+   * atomically from the attempts column in a single parameterized
+   * UPDATE; no values are interpolated into the SQL.
+   */
+  async markFailed(id: number | string, error?: string | null): Promise<void> {
+    await this.pool.query(
+      `UPDATE confetti_v2.webhook_inbox
+       SET locked_at = NULL,
+           last_error = $2,
+           processed_at = CASE WHEN attempts >= $3 THEN now() ELSE processed_at END,
+           processing_result = CASE WHEN attempts >= $3 THEN 'error' ELSE processing_result END
+       WHERE id = $1`,
+      [id, error ?? null, MAX_PROCESSING_ATTEMPTS],
+    );
+  }
+
+  /** Alias for markFailed(). */
+  async recordFailure(id: number | string, error?: string | null): Promise<void> {
+    return this.markFailed(id, error);
+  }
+
+  /** Alias for markFailed(). */
+  async recordProcessingFailure(id: number | string, error?: string | null): Promise<void> {
+    return this.markFailed(id, error);
+  }
+
+  /** Alias for markFailed(). */
+  async markProcessingFailed(id: number | string, error?: string | null): Promise<void> {
+    return this.markFailed(id, error);
   }
 }
 
