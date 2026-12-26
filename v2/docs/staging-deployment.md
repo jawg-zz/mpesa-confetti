@@ -534,7 +534,12 @@ exact token (compared timing-safely) as one of:
 - the `confetti_read` cookie (see below).
 
 Missing or invalid credentials return
-`401 {"error":"read-access-required"}`.
+`401 {"error":"read-access-required"}` — unless the failed-attempt
+limiter below denies the attempt, in which case they return the same
+`429` body and `Retry-After` header as `POST /api/access`. Valid
+credentials are checked before any limiter slot is consumed, so a
+valid token is never blocked by prior failed attempts and never
+consumes a slot.
 
 The gate deliberately does **not** apply to `GET /api/health`, the
 access endpoints below, `/api/admin/*` (those keep their separate
@@ -545,30 +550,53 @@ as a substitute for either of those separate checks.
 
 Access-attempt rate limiting:
 
-- When a read token is configured, `POST /api/access` is rate limited
+- When a read token is configured, both `POST /api/access` and failed
+  `ReadAccessGuard` attempts on the payments routes are rate limited
   in memory per client key: at most 10 attempts in a sliding
-  5-minute window. The client key is the first `X-Forwarded-For`
-  value when present, falling back to `request.ip` and then the
-  socket remote address. When no read token is configured the limiter
-  is skipped entirely (open access, unchanged).
+  5-minute window. Guard failures are recorded under the separate
+  key `read:<clientKey>`, so direct token guessing against
+  `GET`/`POST /api/payments*` (including the SSE route) cannot bypass
+  the limiter by avoiding `/api/access`, and the two keyspaces do
+  not consume each other's slots. The client key is the **last**
+  non-empty `X-Forwarded-For` entry when present — the hop appended
+  by the trusted Nginx proxy (`$proxy_add_x_forwarded_for`) — falling
+  back to `request.ip` and then the socket remote address. Earlier
+  `X-Forwarded-For` entries are client-controlled and must not be
+  trusted. When no read token is configured the limiter is skipped
+  entirely (open access, unchanged).
 - Once a client exceeds the window, further `POST /api/access`
-  attempts return `429 {"error":"access-rate-limited","message":"Too many access attempts. Try again later."}`
+  attempts and further unauthenticated payments-route attempts
+  return `429 {"error":"access-rate-limited","message":"Too many access attempts. Try again later."}`
   with a `Retry-After` header (seconds until the oldest attempt in
   the window expires). Blocked attempts are not recorded, so they do
-  not extend the window. `DELETE /api/access` is not rate limited.
+  not extend the window and do not evict other tracked keys.
+  `DELETE /api/access` is not rate limited.
+- Bounded memory: the limiter tracks at most 10,000 client keys by
+  default (a hard cap). Expired keys are pruned, and when a new key
+  would exceed the cap the oldest tracked key is evicted, so the
+  number of live keys — and therefore in-process memory — stays
+  bounded no matter how many distinct clients appear.
 - The frontend `AccessGate` shows `Too many attempts. Try again
   shortly.` for a 429 response, distinct from the `Invalid access code`
   message shown for an invalid (401) code.
 - Per-process limitation: the counters live in API process memory, so
   they reset on restart and are not shared between replicas (each
-  replica effectively allows its own 10 attempts per 5 minutes). A
-  multi-replica production deployment must therefore put rate
+  replica effectively allows its own 10 attempts per 5 minutes, for
+  both the `/api/access` keyspace and the guard's `read:` keyspace).
+  A multi-replica production deployment must therefore put rate
   limiting at the edge or in a shared store (for example the ingress /
-  reverse proxy, or Redis) in front of all replicas, and must only
-  honour `X-Forwarded-For` from a trusted proxy that sets or strips
-  it — clients can otherwise spoof the header to evade limits. This
-  in-process limiter is a guessing brake for the single-process
-  staging stack, not a distributed production control.
+  reverse proxy, or Redis) in front of all replicas. Production also
+  needs a trusted-proxy / real-IP setup: the API must be reachable
+  only through a trusted proxy that strips any client-supplied
+  `X-Forwarded-For` and appends the real client address (as the
+  staging Nginx `$proxy_add_x_forwarded_for` does), and only that
+  last appended hop is trusted as the client key. If a client can
+  reach the API directly it can forge the whole header, so direct
+  access must be prevented (network isolation / proxy-only ingress)
+  and upstream proxies must not pass through a client-supplied
+  `X-Forwarded-For` untouched. This in-process limiter is a guessing
+  brake for the single-process staging stack, not a distributed
+  production control.
 
 Unlocking / cookie session behaviour:
 
@@ -644,4 +672,4 @@ This leaves the named staging database volume in place. Removing it is destructi
 
 ## Staging-only limitations and no cutover
 
-This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider payment verification or live payment processing: the Lago webhook inbox above only verifies signatures and stores events durably, and the admin-triggered step above (or the explicitly enabled background worker) only projects selected verified events into the separate shadow table. The optional background worker above is the only polling path, and it only projects selected verified events into the separate shadow table via the same `processPending(20)` logic; neither processing nor the worker creates a live payment. The only shadow-to-live path is the explicit, separately flag-gated admin promotion endpoint above (`CONFETTI_V2_LAGO_PROMOTION`, default off, non-production only), which copies a validated shadow row into the live payments table with `is_simulated=false` and emits no SSE event; it still does not verify funds with any provider. There is also no production authentication/session design, TLS/ingress, shared or edge rate limiting (only the per-process `/api/access` limiter above), production secret manager, or operational approval. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use.
+This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider payment verification or live payment processing: the Lago webhook inbox above only verifies signatures and stores events durably, and the admin-triggered step above (or the explicitly enabled background worker) only projects selected verified events into the separate shadow table. The optional background worker above is the only polling path, and it only projects selected verified events into the separate shadow table via the same `processPending(20)` logic; neither processing nor the worker creates a live payment. The only shadow-to-live path is the explicit, separately flag-gated admin promotion endpoint above (`CONFETTI_V2_LAGO_PROMOTION`, default off, non-production only), which copies a validated shadow row into the live payments table with `is_simulated=false` and emits no SSE event; it still does not verify funds with any provider. There is also no production authentication/session design, TLS/ingress, shared or edge rate limiting (only the per-process `/api/access` and read-guard limiters above), production secret manager, or operational approval. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use.

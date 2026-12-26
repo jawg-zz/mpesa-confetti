@@ -1,10 +1,21 @@
-import { Injectable, UnauthorizedException, type CanActivate, type ExecutionContext } from '@nestjs/common';
+import { HttpException, Injectable, UnauthorizedException, type CanActivate, type ExecutionContext } from '@nestjs/common';
+import { AccessAttemptLimiter, accessClientKey } from './access-attempt-limiter';
 import { createHash, timingSafeEqual } from 'node:crypto';
 
 /** Structural request/response shapes — avoids a dependency on @types/express. */
 export interface ReadAccessRequestLike {
   headers?: Record<string, string | string[] | undefined>;
   cookies?: Record<string, unknown>;
+  ip?: string;
+  socket?: { remoteAddress?: string } | null;
+  connection?: { remoteAddress?: string } | null;
+}
+
+/** Structural response shape for setting Retry-After on a denied attempt. */
+export interface ReadAccessResponseLike {
+  setHeader?: (name: string, value: string) => void;
+  set?: (name: string, value: string) => unknown;
+  header?: (name: string, value: string) => unknown;
 }
 
 export interface AccessResponseLike {
@@ -116,13 +127,33 @@ export function buildClearedReadAccessCookie(): string {
   return `${READ_ACCESS_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT${secureSuffix()}`;
 }
 
+function setRetryAfter(response: ReadAccessResponseLike | undefined | null, retryAfterSeconds: number): void {
+  if (!response) return;
+  const value = String(retryAfterSeconds);
+  if (typeof response.setHeader === 'function') response.setHeader('Retry-After', value);
+  else if (typeof response.set === 'function') response.set('Retry-After', value);
+  else if (typeof response.header === 'function') response.header('Retry-After', value);
+}
+
 @Injectable()
 export class ReadAccessGuard implements CanActivate {
+  constructor(private readonly accessAttemptLimiter: AccessAttemptLimiter = new AccessAttemptLimiter()) {}
+
   canActivate(context: ExecutionContext): boolean {
     const expected = getReadToken();
     if (!expected) return true;
     const request = context.switchToHttp().getRequest<ReadAccessRequestLike>();
+    // Valid credentials are checked before consuming any limiter slot,
+    // so a valid token is never blocked by prior failed attempts (and
+    // never consumes one).
     if (hasValidReadAccess(request, expected)) return true;
+    const attempt = this.accessAttemptLimiter.tryAcquire(`read:${accessClientKey(request)}`);
+    if (!attempt.allowed) {
+      const http = context.switchToHttp();
+      const response = typeof http.getResponse === 'function' ? http.getResponse<ReadAccessResponseLike>() : undefined;
+      setRetryAfter(response, attempt.retryAfterSeconds);
+      throw new HttpException({ error: 'access-rate-limited', message: 'Too many access attempts. Try again later.' }, 429);
+    }
     throw new UnauthorizedException({ error: 'read-access-required' });
   }
 }

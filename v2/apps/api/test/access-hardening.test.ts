@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { hasValidBearer } from '../src/auth/bearer';
 import { assertValidReadTokenConfig, validateReadTokenConfig } from '../src/auth/read-access.guard';
-import { ACCESS_ATTEMPT_MAX_ATTEMPTS, ACCESS_ATTEMPT_WINDOW_MS, AccessAttemptLimiter, accessClientKey } from '../src/auth/access-attempt-limiter';
+import { ACCESS_ATTEMPT_MAX_ATTEMPTS, ACCESS_ATTEMPT_MAX_TRACKED_KEYS, ACCESS_ATTEMPT_WINDOW_MS, AccessAttemptLimiter, accessClientKey } from '../src/auth/access-attempt-limiter';
 
 // AccessController (in module.ts) refuses to load without a storage
 // adapter; the dynamic import below only happens inside the controller
@@ -158,21 +158,92 @@ describe('AccessAttemptLimiter', () => {
     let sweepNow = start;
     const busy = new AccessAttemptLimiter({ now: () => sweepNow, maxAttempts: 1, windowMs: 1_000 });
     for (let i = 0; i < 10_001; i += 1) busy.tryAcquire(`client-${i}`);
+    assert.equal(busy.size, ACCESS_ATTEMPT_MAX_TRACKED_KEYS, 'live keys are hard-capped at the default bound');
     sweepNow = start + 2_000;
     assert.equal(busy.tryAcquire('brand-new').allowed, true);
     assert.equal(busy.size, 1, 'expired keys are swept once the map is oversized');
   });
+
+  it('caps live tracked keys, evicting the oldest when a new key exceeds the cap', () => {
+    const limiter = new AccessAttemptLimiter({ now: () => 1_000_000, maxAttempts: 1, windowMs: 60_000, maxTrackedKeys: 3 });
+    assert.equal(limiter.maxTrackedKeys, 3);
+    assert.equal(limiter.maxTrackedClientKeys, 3);
+    // The positional constructor form configures the same bound.
+    assert.equal(new AccessAttemptLimiter(() => 1_000_000, 1, 60_000, 2).maxTrackedKeys, 2);
+    assert.equal(new AccessAttemptLimiter().maxTrackedKeys, ACCESS_ATTEMPT_MAX_TRACKED_KEYS);
+    assert.equal(ACCESS_ATTEMPT_MAX_TRACKED_KEYS, 10_000);
+
+    assert.equal(limiter.tryAcquire('a').allowed, true);
+    assert.equal(limiter.tryAcquire('b').allowed, true);
+    assert.equal(limiter.tryAcquire('c').allowed, true);
+    assert.equal(limiter.size, 3);
+    // Adding a fourth live key evicts the oldest tracked key ('a').
+    assert.equal(limiter.tryAcquire('d').allowed, true);
+    assert.equal(limiter.size, 3);
+    // 'b', 'c' and 'd' are still tracked (each is at its attempt limit),
+    // and those blocked attempts neither extend nor evict anything.
+    assert.equal(limiter.tryAcquire('b').allowed, false);
+    assert.equal(limiter.tryAcquire('c').allowed, false);
+    assert.equal(limiter.tryAcquire('d').allowed, false);
+    assert.equal(limiter.size, 3);
+    assert.equal(limiter.tryAcquire('b').allowed, false);
+    // 'a' was evicted, so it starts from an empty window; re-adding it
+    // evicts the now-oldest key ('b').
+    assert.equal(limiter.tryAcquire('a').allowed, true);
+    assert.equal(limiter.size, 3);
+    assert.equal(limiter.tryAcquire('c').allowed, false);
+    assert.equal(limiter.tryAcquire('d').allowed, false);
+    assert.equal(limiter.tryAcquire('a').allowed, false);
+    assert.equal(limiter.tryAcquire('b').allowed, true);
+  });
+
+  it('prunes expired keys before evicting any live key', () => {
+    const start = 9_000_000;
+    let now = start;
+    const limiter = new AccessAttemptLimiter({ now: () => now, maxAttempts: 1, windowMs: 60_000, maxTrackedKeys: 3 });
+    limiter.tryAcquire('a');
+    now = start + 10_000;
+    limiter.tryAcquire('b');
+    limiter.tryAcquire('c');
+    // 'a' has expired; 'b' and 'c' are still live. Adding 'd' reuses
+    // the expired slot instead of evicting a live key.
+    now = start + 61_000;
+    assert.equal(limiter.tryAcquire('d').allowed, true);
+    assert.equal(limiter.size, 3);
+    assert.equal(limiter.tryAcquire('b').allowed, false);
+    assert.equal(limiter.tryAcquire('c').allowed, false);
+    assert.equal(limiter.tryAcquire('d').allowed, false);
+  });
+
+  it('bounds tracked memory no matter how many distinct live keys are seen', () => {
+    const limiter = new AccessAttemptLimiter({ now: () => 5_000_000, maxAttempts: 1, windowMs: 60_000, maxTrackedKeys: 5 });
+    for (let i = 0; i < 100; i += 1) {
+      assert.equal(limiter.tryAcquire(`client-${i}`).allowed, true);
+      assert.ok(limiter.size <= 5, `size ${limiter.size} exceeds the cap`);
+    }
+    assert.equal(limiter.size, 5);
+  });
 });
 
 describe('accessClientKey', () => {
-  it('prefers the first X-Forwarded-For value', () => {
-    assert.equal(accessClientKey({ headers: { 'x-forwarded-for': '203.0.113.9, 10.0.0.1' }, ip: '10.0.0.2' }), '203.0.113.9');
-    assert.equal(accessClientKey({ headers: { 'x-forwarded-for': ['198.51.100.7, 10.0.0.1'] } }), '198.51.100.7');
+  it('uses the last X-Forwarded-For entry (the trusted proxy hop), not the spoofable first entry', () => {
+    assert.equal(accessClientKey({ headers: { 'x-forwarded-for': '203.0.113.9, 10.0.0.1' }, ip: '10.0.0.2' }), '10.0.0.1');
+    assert.equal(accessClientKey({ headers: { 'x-forwarded-for': ['198.51.100.7, 10.0.0.1'] } }), '10.0.0.1');
     assert.equal(accessClientKey({ headers: { 'X-Forwarded-For': '192.0.2.55' } }), '192.0.2.55');
+    // A client-supplied first entry cannot change the key: only the
+    // hop appended by the trusted proxy (last) is used.
+    assert.equal(accessClientKey({ headers: { 'x-forwarded-for': '1.2.3.4, 203.0.113.9' } }), '203.0.113.9');
+    assert.equal(accessClientKey({ headers: { 'x-forwarded-for': ['1.2.3.4', '203.0.113.9'] } }), '203.0.113.9');
+  });
+
+  it('uses the last non-empty X-Forwarded-For entry', () => {
+    assert.equal(accessClientKey({ headers: { 'x-forwarded-for': '203.0.113.9, , 10.0.0.9, ' }, ip: '10.0.0.2' }), '10.0.0.9');
+    assert.equal(accessClientKey({ headers: { 'x-forwarded-for': ' , 10.0.0.1' }, ip: '10.0.0.2' }), '10.0.0.1');
+    assert.equal(accessClientKey({ headers: { 'x-forwarded-for': ['10.0.0.8, ', ''] } }), '10.0.0.8');
   });
 
   it('falls back to request.ip, then socket remote address, then unknown', () => {
-    assert.equal(accessClientKey({ headers: { 'x-forwarded-for': ' , 10.0.0.1' }, ip: '10.0.0.2', socket: { remoteAddress: '10.0.0.3' } }), '10.0.0.2');
+    assert.equal(accessClientKey({ headers: { 'x-forwarded-for': ' , , ' }, ip: '10.0.0.2', socket: { remoteAddress: '10.0.0.3' } }), '10.0.0.2');
     assert.equal(accessClientKey({ ip: ' 10.0.0.2 ' }), '10.0.0.2');
     assert.equal(accessClientKey({ socket: { remoteAddress: '10.0.0.3' } }), '10.0.0.3');
     assert.equal(accessClientKey({}), 'unknown');
@@ -250,8 +321,9 @@ describe('AccessController rate limiting', () => {
 
       // With no read token configured, an exhausted limiter is skipped entirely.
       const exhausted = new AccessAttemptLimiter({ now: () => now });
-      for (let i = 0; i < ACCESS_ATTEMPT_MAX_ATTEMPTS; i += 1) exhausted.tryAcquire('203.0.113.9');
-      assert.equal(exhausted.tryAcquire('203.0.113.9').allowed, false);
+      // The request above keys on the last XFF hop (10.0.0.1).
+      for (let i = 0; i < ACCESS_ATTEMPT_MAX_ATTEMPTS; i += 1) exhausted.tryAcquire('10.0.0.1');
+      assert.equal(exhausted.tryAcquire('10.0.0.1').allowed, false);
       delete process.env.CONFETTI_V2_READ_TOKEN;
       const openController = new AccessController(exhausted);
       assert.deepEqual(
@@ -280,6 +352,16 @@ describe('startup and frontend wiring', () => {
     assert.match(moduleSource, /constructor\(private readonly accessAttemptLimiter: AccessAttemptLimiter\)/);
     assert.match(moduleSource, /provide:\s*AccessAttemptLimiter/);
     assert.match(moduleSource, /access-rate-limited/);
+    // ReadAccessGuard is wired to the same limiter singleton.
+    assert.match(moduleSource, /provide:\s*ReadAccessGuard[^}]*inject:\s*\[\s*AccessAttemptLimiter\s*\]/);
+    assert.match(moduleSource, /new ReadAccessGuard\(accessAttemptLimiter\)/);
+
+    const guardSource = await readFile(new URL('../src/auth/read-access.guard.ts', import.meta.url), 'utf8');
+    assert.match(guardSource, /constructor\(private readonly accessAttemptLimiter: AccessAttemptLimiter/);
+    assert.match(guardSource, /tryAcquire\(`read:\$\{accessClientKey\(request\)\}`\)/);
+    const validCheckAt = guardSource.indexOf('if (hasValidReadAccess(request, expected)) return true;');
+    const limiterAt = guardSource.indexOf('this.accessAttemptLimiter.tryAcquire');
+    assert.ok(validCheckAt > -1 && limiterAt > -1 && validCheckAt < limiterAt, 'guard must validate credentials before consuming a limiter slot');
   });
 
   it('shows a distinct 429 message in the frontend AccessGate while keeping the 401 message', async () => {

@@ -3,7 +3,10 @@ import { Injectable } from '@nestjs/common';
 export const ACCESS_ATTEMPT_MAX_ATTEMPTS = 10;
 export const ACCESS_ATTEMPT_WINDOW_MS = 5 * 60 * 1000;
 
-const MAX_TRACKED_CLIENT_KEYS = 10_000;
+export const ACCESS_ATTEMPT_MAX_TRACKED_KEYS = 10_000;
+/** Alias for the default bound on tracked client keys. */
+export const MAX_TRACKED_CLIENT_KEYS = ACCESS_ATTEMPT_MAX_TRACKED_KEYS;
+export const ACCESS_ATTEMPT_MAX_TRACKED_CLIENT_KEYS = ACCESS_ATTEMPT_MAX_TRACKED_KEYS;
 
 export interface AccessAttemptLimiterOptions {
   now?: () => number;
@@ -12,6 +15,9 @@ export interface AccessAttemptLimiterOptions {
   limit?: number;
   windowMs?: number;
   windowSeconds?: number;
+  maxTrackedKeys?: number;
+  maxTrackedClientKeys?: number;
+  maxKeys?: number;
 }
 
 export interface AccessAttemptResult {
@@ -28,16 +34,26 @@ export interface AccessAttemptRequestLike {
 }
 
 /**
- * Client key for access attempts: the first X-Forwarded-For value when
- * present, otherwise request.ip, otherwise the socket remote address.
- * Only trust X-Forwarded-For behind a proxy that sets/strips it (see
- * docs/staging-deployment.md).
+ * Client key for access attempts: the LAST non-empty X-Forwarded-For
+ * entry when present, otherwise request.ip, otherwise the socket
+ * remote address. Earlier entries are client-controlled and can be
+ * spoofed to evade limits; the last entry is the hop appended by the
+ * trusted Nginx proxy (`$proxy_add_x_forwarded_for`). That trust is
+ * only valid when the API is reachable solely through a trusted
+ * proxy / real-IP setup that strips or appends X-Forwarded-For (see
+ * docs/staging-deployment.md) — a directly reachable API must not
+ * trust the header at all.
  */
 export function accessClientKey(request?: AccessAttemptRequestLike | null): string {
   const forwarded = request?.headers?.['x-forwarded-for'] ?? request?.headers?.['X-Forwarded-For'];
-  const forwardedValue = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-  const first = forwardedValue?.split(',')[0]?.trim();
-  if (first) return first;
+  const values = Array.isArray(forwarded) ? forwarded : forwarded ? [forwarded] : [];
+  for (let i = values.length - 1; i >= 0; i -= 1) {
+    const parts = values[i]?.split(',') ?? [];
+    for (let j = parts.length - 1; j >= 0; j -= 1) {
+      const last = parts[j]?.trim();
+      if (last) return last;
+    }
+  }
   if (request?.ip?.trim()) return request.ip.trim();
   return request?.socket?.remoteAddress?.trim() || request?.connection?.remoteAddress?.trim() || 'unknown';
 }
@@ -47,16 +63,20 @@ function positiveInt(value: number | undefined, fallback: number): number {
 }
 
 /**
- * In-memory sliding-window limiter for POST /api/access, per client key.
- * Blocked attempts are not recorded, so they cannot extend the window.
- * Expired timestamps are pruned per key on every attempt and a full
- * sweep removes expired keys, keeping the map from growing unboundedly
- * with stale entries. State is per-process only (see docs).
+ * In-memory sliding-window limiter for POST /api/access and for failed
+ * ReadAccessGuard attempts, per client key. Blocked attempts are not
+ * recorded, so they cannot extend the window or evict other keys.
+ * Expired timestamps are pruned per key on every attempt and, when a
+ * new key needs room, expired keys are pruned before the oldest
+ * tracked key is evicted. The number of tracked client keys is hard
+ * capped (`maxTrackedKeys`, default 10,000), so live keys cannot grow
+ * the map unboundedly. State is per-process only (see docs).
  */
 @Injectable()
 export class AccessAttemptLimiter {
   readonly maxAttempts: number;
   readonly windowMs: number;
+  readonly maxTrackedKeys: number;
   private readonly nowFn: () => number;
   private readonly attemptsByKey = new Map<string, number[]>();
   private lastPruneAt = Number.NEGATIVE_INFINITY;
@@ -65,12 +85,27 @@ export class AccessAttemptLimiter {
     clockOrOptions: (() => number) | AccessAttemptLimiterOptions = {},
     maxAttempts?: number,
     windowMs?: number,
+    maxTrackedKeys?: number,
   ) {
     const options: AccessAttemptLimiterOptions = typeof clockOrOptions === 'function' ? {} : clockOrOptions;
     this.nowFn = (typeof clockOrOptions === 'function' ? clockOrOptions : undefined) ?? options.now ?? options.clock ?? (() => Date.now());
     this.maxAttempts = positiveInt(maxAttempts ?? options.maxAttempts ?? options.limit, ACCESS_ATTEMPT_MAX_ATTEMPTS);
     const windowOption = windowMs ?? options.windowMs ?? (options.windowSeconds !== undefined ? options.windowSeconds * 1000 : undefined);
     this.windowMs = positiveInt(windowOption, ACCESS_ATTEMPT_WINDOW_MS);
+    this.maxTrackedKeys = positiveInt(
+      maxTrackedKeys ?? options.maxTrackedKeys ?? options.maxTrackedClientKeys ?? options.maxKeys,
+      ACCESS_ATTEMPT_MAX_TRACKED_KEYS,
+    );
+  }
+
+  /** Alias for the hard cap on tracked client keys. */
+  get maxTrackedClientKeys(): number {
+    return this.maxTrackedKeys;
+  }
+
+  /** Alias for the hard cap on tracked client keys. */
+  get maxKeys(): number {
+    return this.maxTrackedKeys;
   }
 
   /** Number of client keys currently tracked (before any lazy pruning). */
@@ -84,13 +119,15 @@ export class AccessAttemptLimiter {
     const clientKey = key?.trim() ? key.trim() : 'unknown';
     const retained = this.pruneKey(clientKey, now);
     if (retained.length < this.maxAttempts) {
+      // Only a brand-new key can grow the map; existing keys never evict.
+      if (!this.attemptsByKey.has(clientKey)) this.makeRoomForNewKey(now);
       retained.push(now);
       this.attemptsByKey.set(clientKey, retained);
-      this.pruneAllIfOversized(now);
       return { allowed: true, retryAfterSeconds: 0 };
     }
+    // Blocked: record nothing, so the attempt neither extends the
+    // window nor evicts any other tracked key.
     const retryAfterSeconds = Math.max(1, Math.ceil((retained[0] + this.windowMs - now) / 1000));
-    this.pruneAllIfOversized(now);
     return { allowed: false, retryAfterSeconds };
   }
 
@@ -101,7 +138,10 @@ export class AccessAttemptLimiter {
 
   /** Drop expired timestamps for every tracked key, deleting empty keys. */
   prune(): void {
-    const now = this.nowFn();
+    this.pruneAll(this.nowFn());
+  }
+
+  private pruneAll(now: number): void {
     for (const key of [...this.attemptsByKey.keys()]) this.pruneKey(key, now);
     this.lastPruneAt = now;
   }
@@ -120,7 +160,18 @@ export class AccessAttemptLimiter {
     return retained;
   }
 
-  private pruneAllIfOversized(now: number): void {
-    if (this.attemptsByKey.size > MAX_TRACKED_CLIENT_KEYS && now - this.lastPruneAt >= 1000) this.prune();
+  /**
+   * Make room for a new key without ever exceeding the hard cap:
+   * prune expired keys first, then evict the oldest tracked key(s)
+   * (Map insertion order) until there is room for one more.
+   */
+  private makeRoomForNewKey(now: number): void {
+    if (this.attemptsByKey.size < this.maxTrackedKeys) return;
+    if (this.lastPruneAt !== now) this.pruneAll(now);
+    while (this.attemptsByKey.size >= this.maxTrackedKeys) {
+      const oldest = this.attemptsByKey.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.attemptsByKey.delete(oldest);
+    }
   }
 }
