@@ -31,4 +31,57 @@ describe('PaymentEvents', () => {
     assert.equal(completed, true);
     subscription.unsubscribe();
   });
+
+  it('caps SSE clients, releases a slot on unsubscribe, and releases on shutdown', () => {
+    const original = process.env.CONFETTI_V2_SSE_MAX_CLIENTS;
+    process.env.CONFETTI_V2_SSE_MAX_CLIENTS = '2';
+    const events = new PaymentEvents();
+    try {
+      const first = events.stream().subscribe();
+      const second = events.stream().subscribe();
+      assert.throws(() => events.stream(), (error: unknown) => {
+        const failure = error as { getStatus?: () => number; getResponse?: () => unknown };
+        assert.equal(failure.getStatus?.(), 503);
+        assert.equal((failure.getResponse?.() as { error?: unknown } | undefined)?.error, 'sse-capacity');
+        return true;
+      });
+
+      // Releasing one subscription frees capacity for a new client.
+      first.unsubscribe();
+      const replacement = events.stream().subscribe();
+      assert.throws(() => events.stream());
+
+      // Shutdown completes remaining streams and frees their slots: with a
+      // cap of 2, a post-shutdown stream no longer hits the cap (it completes
+      // immediately via the destroyed replay, rather than throwing).
+      let completed = 0;
+      replacement.unsubscribe();
+      const third = events.stream().subscribe({ complete: () => { completed += 1; } });
+      events.onModuleDestroy();
+      assert.equal(completed, 1);
+      third.unsubscribe();
+      assert.doesNotThrow(() => events.stream().subscribe().unsubscribe());
+      second.unsubscribe();
+    } finally {
+      events.onModuleDestroy();
+      if (original === undefined) delete process.env.CONFETTI_V2_SSE_MAX_CLIENTS;
+      else process.env.CONFETTI_V2_SSE_MAX_CLIENTS = original;
+    }
+  });
+
+  it('clamps the SSE client cap to at least 1', () => {
+    const original = process.env.CONFETTI_V2_SSE_MAX_CLIENTS;
+    process.env.CONFETTI_V2_SSE_MAX_CLIENTS = '0';
+    const events = new PaymentEvents();
+    try {
+      const only = events.stream().subscribe();
+      assert.throws(() => events.stream());
+      only.unsubscribe();
+      assert.doesNotThrow(() => events.stream().subscribe().unsubscribe());
+    } finally {
+      events.onModuleDestroy();
+      if (original === undefined) delete process.env.CONFETTI_V2_SSE_MAX_CLIENTS;
+      else process.env.CONFETTI_V2_SSE_MAX_CLIENTS = original;
+    }
+  });
 });

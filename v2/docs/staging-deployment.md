@@ -504,9 +504,80 @@ operator action on already-verified, already-mapped shadow fields —
 it does not re-verify funds with any provider and must not be
 treated as proof of funds received.
 
+### Optional shared read-access gate and SSE cap
+
+The payments API has an optional, shared read-access gate. It is
+**off by default**: when `CONFETTI_V2_READ_TOKEN` is unset or empty,
+payment routes behave exactly as before. The Compose staging recipe
+passes the variables through (`CONFETTI_V2_READ_TOKEN` default empty,
+`CONFETTI_V2_SSE_MAX_CLIENTS` default `64`), so set a long random
+`CONFETTI_V2_READ_TOKEN` in the environment to turn the gate on.
+
+When a read token is configured, `ReadAccessGuard` protects **only**
+`PaymentsController` — every `GET`/`POST` payments route, including
+`GET /api/payments/events` (SSE) and, in addition to its admin bearer,
+`POST /api/payments/:id/sandbox-result`. A request must present the
+exact token (compared timing-safely) as one of:
+
+- `Authorization: Bearer <token>`, or
+- `X-Read-Token: <token>`, or
+- the `confetti_read` cookie (see below).
+
+Missing or invalid credentials return
+`401 {"error":"read-access-required"}`.
+
+The gate deliberately does **not** apply to `GET /api/health`, the
+access endpoints below, `/api/admin/*` (those keep their separate
+`CONFETTI_V2_ADMIN_TOKEN` bearer), or `POST /api/webhooks/lago`
+(that keeps its separate Lago signature verification). The read
+token is therefore not an admin credential and must not be treated
+as a substitute for either of those separate checks.
+
+Unlocking / cookie session behaviour:
+
+- `POST /api/access` accepts JSON `{"token":"<access code>"}`. If no
+  read token is configured it returns
+  `{"required":false,"unlocked":true}`. If the token is valid it sets
+  the `confetti_read` cookie and returns
+  `{"required":true,"unlocked":true}`; an invalid token returns `401`
+  and a missing/malformed body or non-string `token` returns `400`.
+- `DELETE /api/access` clears the cookie (`Max-Age=0`) and returns
+  `{"unlocked":false}`.
+- The cookie value is the URL-encoded token with `HttpOnly`,
+  `SameSite=Strict`, `Path=/`, and `Max-Age=604800` (7 days), plus
+  `Secure` unless `NODE_ENV=development`. This is a shared-token
+  cookie, not a per-user session: anyone who knows the code gets the
+  same read access, the cookie itself contains the credential (keep
+  it secret, and rotate it by changing `CONFETTI_V2_READ_TOKEN` and
+  restarting the API), and there is no per-user revocation.
+- `Secure` means a browser will only send the cookie over HTTPS in
+  staging/production, so serve the staging site behind TLS (for
+  example a terminating reverse proxy/ingress) when the gate is on;
+  over plain HTTP the unlock will not persist. `NODE_ENV=development`
+  is the local exception where `Secure` is omitted.
+
+Frontend gate: when `GET /api/payments` returns HTTP 401, the
+payments hook (`usePayments`) sets a distinct `locked` state instead
+of the generic offline error, and both Dashboard and Counter show
+the centered `AccessGate` card (access-code password input, submit
+button, loading and `Invalid access code` error states). Submitting
+POSTs `/api/access`; on success the page reloads so the new cookie
+and a fresh `EventSource` start cleanly. When no read token is
+configured the API never returns that 401, so the gate is never
+shown.
+
+SSE cap: `PaymentEvents` reads `CONFETTI_V2_SSE_MAX_CLIENTS`
+(default `64`, clamped to `1..1000`). `GET /api/payments/events`
+reserves a slot synchronously when the stream is created; when the
+cap is full it throws `503 {"error":"sse-capacity"}`. Slots are
+released on disconnect/unsubscribe, stream completion/error, and
+module shutdown, so short-lived clients do not leak capacity. The
+existing publish and 15-second heartbeat behaviour is unchanged.
+
 ### Live payment updates
 
 `GET /api/payments/events` is a server-sent event stream. It emits a named `payment` event after a draft is created or its status changes, plus a 15-second `ping` heartbeat. The browser treats each event as an invalidation signal and re-fetches `GET /api/payments`; the API stays authoritative. Five-second polling remains as a fallback if the stream is unavailable. The client also resyncs on reconnect: EventSource fires `open` on the initial connection and on every automatic reconnect, and the payments hook calls the same load/refresh path on `open` (with its existing queued-fetch behaviour, so an in-flight fetch triggers one follow-up fetch rather than overlapping requests). That reconnect resync recovers any events missed while disconnected by re-reading `GET /api/payments`; it does not add server-side replay history.
+Streams are also subject to the `CONFETTI_V2_SSE_MAX_CLIENTS` cap described above (`503 {"error":"sse-capacity"}` when full) and, when a read token is configured, to the shared read-access gate.
 
 The stream is process-local and in-memory: it has no replay history and does not coordinate across API replicas. That is sufficient for the single-API staging stack, but a multi-replica deployment would need a shared broker or PostgreSQL `LISTEN`/`NOTIFY`.
 

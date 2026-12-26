@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { PaymentSummary } from '@confetti/contracts';
 
 const methods = { mpesa: 'M-PESA', card: 'Card' };
@@ -13,6 +13,7 @@ function usePayments(onSuccess?: (batch: PaymentSummary[]) => void) {
   const [rows, setRows] = useState<PaymentSummary[]>([]);
   const [updated, setUpdated] = useState<Date>();
   const [error, setError] = useState(false);
+  const [locked, setLocked] = useState(false);
   const [busy, setBusy] = useState(true);
   const [notice, setNotice] = useState<{ text: string }>();
   const refresh = useRef(() => {});
@@ -23,6 +24,7 @@ function usePayments(onSuccess?: (batch: PaymentSummary[]) => void) {
     let queued = false;
     const seen = new Set<string>();
     let initialized = false;
+    let source: EventSource | undefined;
     async function load() {
       if (document.hidden || disposed) return;
       if (active) { queued = true; return; }
@@ -31,6 +33,10 @@ function usePayments(onSuccess?: (batch: PaymentSummary[]) => void) {
       setBusy(true);
       try {
         const response = await fetch('/api/payments', { signal: request.signal, cache: 'no-store' });
+        if (response.status === 401) {
+          if (!disposed) { setLocked(true); setError(false); source?.close(); }
+          return;
+        }
         if (!response.ok) throw new Error();
         const data: PaymentSummary[] = await response.json();
         const simulated = data.filter(p => p.isSimulated === true);
@@ -49,6 +55,7 @@ function usePayments(onSuccess?: (batch: PaymentSummary[]) => void) {
         setRows(simulated);
         setUpdated(new Date());
         setError(false);
+        setLocked(false);
       } catch {
         if (!disposed) setError(true);
       } finally {
@@ -63,7 +70,7 @@ function usePayments(onSuccess?: (batch: PaymentSummary[]) => void) {
     refresh.current = load;
     void load();
     const timer = setInterval(load, 5000);
-    const source = typeof EventSource === 'undefined' ? undefined : new EventSource('/api/payments/events');
+    source = typeof EventSource === 'undefined' ? undefined : new EventSource('/api/payments/events');
     const onUpdate = () => { void load(); };
     // EventSource fires 'open' on the initial connection and on every
     // automatic reconnect; resync through load() so events missed while
@@ -87,7 +94,43 @@ function usePayments(onSuccess?: (batch: PaymentSummary[]) => void) {
     const timer = setTimeout(() => setNotice(undefined), 4000);
     return () => clearTimeout(timer);
   }, [notice]);
-  return { rows, updated, error, busy, notice, refresh };
+  return { rows, updated, error, locked, busy, notice, refresh };
+}
+
+export function AccessGate() {
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/api/access', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token }),
+      });
+      if (!response.ok) throw new Error();
+      // Reload so the new cookie and a fresh EventSource start clean.
+      window.location.reload();
+    } catch {
+      setError('Invalid access code');
+      setBusy(false);
+    }
+  }
+  return <main className="accessGateWrap">
+    <form className="accessGate" onSubmit={submit}>
+      <h1>Access required</h1>
+      <p>Enter the access code to view payments.</p>
+      <label>Access code
+        <input type="password" aria-label="Access code" autoComplete="current-password" value={token} onChange={e => setToken(e.target.value)} />
+      </label>
+      {error && <div role="alert" className="accessError">{error}</div>}
+      <button type="submit" disabled={busy || !token}>{busy ? 'Checking…' : 'Unlock'}</button>
+    </form>
+  </main>;
 }
 
 const paths = {
@@ -112,7 +155,7 @@ function Artwork() {
 }
 
 export function Dashboard() {
-  const { rows, updated, error, busy, notice, refresh } = usePayments();
+  const { rows, updated, error, locked, busy, notice, refresh } = usePayments();
   const [query, search] = useState('');
   const [status, setStatus] = useState('');
   const [method, setMethod] = useState('');
@@ -124,6 +167,7 @@ export function Dashboard() {
   const page = Math.min(index, Math.max(0, Math.ceil(matches.length / size) - 1));
   const start = page * size;
   const reset = () => { search(''); setMethod(''); setStatus(''); go(0); };
+  if (locked) return <AccessGate/>;
 
   return <main>
     <header><div className="brand"><svg width="34" height="34" viewBox="-17 -17 34 34" aria-hidden="true">
@@ -223,7 +267,7 @@ export function Counter() {
     previewing(false);
     enqueue(q => [...q, ...batch]);
   }).current;
-  const { rows, updated, error, busy, refresh } = usePayments(receive);
+  const { rows, updated, error, locked, busy, refresh } = usePayments(receive);
   const current = preview ? sample : queue[0];
   useEffect(() => {
     if (!current) return;
@@ -236,6 +280,7 @@ export function Counter() {
   const recent = rows.filter(p => p.status === 'succeeded')
     .sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0,4);
   const fullscreen = useFullscreen();
+  if (locked) return <AccessGate/>;
   return <div className="counter">
     <div className="ctBar">
       <div className="ctLogo">✳ confetti</div>
