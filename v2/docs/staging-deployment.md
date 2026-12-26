@@ -38,7 +38,7 @@ Content-Type: application/json
 
 ### Live payment updates
 
-`GET /api/payments/events` is a server-sent event stream. It emits a named `payment` event after a draft is created or its status changes, plus a 15-second `ping` heartbeat. The browser treats each event as an invalidation signal and re-fetches `GET /api/payments`; the API stays authoritative. Five-second polling remains as a fallback if the stream is unavailable.
+`GET /api/payments/events` is a server-sent event stream. It emits a named `payment` event after a draft is created or its status changes, plus a 15-second `ping` heartbeat. The browser treats each event as an invalidation signal and re-fetches `GET /api/payments`; the API stays authoritative. Five-second polling remains as a fallback if the stream is unavailable. The client also resyncs on reconnect: EventSource fires `open` on the initial connection and on every automatic reconnect, and the payments hook calls the same load/refresh path on `open` (with its existing queued-fetch behaviour, so an in-flight fetch triggers one follow-up fetch rather than overlapping requests). That reconnect resync recovers any events missed while disconnected by re-reading `GET /api/payments`; it does not add server-side replay history.
 
 The stream is process-local and in-memory: it has no replay history and does not coordinate across API replicas. That is sufficient for the single-API staging stack, but a multi-replica deployment would need a shared broker or PostgreSQL `LISTEN`/`NOTIFY`.
 
@@ -52,7 +52,7 @@ npm test
 npm run smoke
 ```
 
-The smoke runner boots compiled API and web processes on loopback using the explicit in-memory **test adapter**, not PostgreSQL. It checks creation/readback, pending → failed → succeeded, rejection of unauthenticated simulation and terminal regression, and source-level absence of provider clients. It never contacts a payment provider. PostgreSQL repository behavior is covered at a mocked SQL boundary. To verify real persistence in a deployment, use the isolated Compose staging database and restart the API container after creating a record; no existing or live database should be targeted by tests.
+The smoke runner boots compiled API and web processes on loopback using the explicit in-memory **test adapter**, not PostgreSQL. It checks creation/readback, pending → failed → succeeded, rejection of unauthenticated simulation and terminal regression, and source-level absence of provider clients. It never contacts a payment provider. Its SSE smoke coverage opens the real `GET /api/payments/events` endpoint before the succeeding sandbox transition (the stream has no replay), asserts HTTP 200 with `content-type: text/event-stream`, then reads the named `payment` event for that draft and asserts it contains the draft's payment id and `succeeded` status. The SSE socket is bounded by an abort timeout and cancelled in a `finally` block, so a missing event fails the smoke run instead of hanging it. PostgreSQL repository behavior is covered at a mocked SQL boundary. To verify real persistence in a deployment, use the isolated Compose staging database and restart the API container after creating a record; no existing or live database should be targeted by tests.
 
 ## Stop and data lifecycle
 

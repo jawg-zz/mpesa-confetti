@@ -65,12 +65,19 @@ function usePayments(onSuccess?: (batch: PaymentSummary[]) => void) {
     const timer = setInterval(load, 5000);
     const source = typeof EventSource === 'undefined' ? undefined : new EventSource('/api/payments/events');
     const onUpdate = () => { void load(); };
+    // EventSource fires 'open' on the initial connection and on every
+    // automatic reconnect; resync through load() so events missed while
+    // disconnected are recovered from GET /api/payments. load() queues a
+    // follow-up fetch if one is already in flight.
+    source?.addEventListener('open', onUpdate);
     source?.addEventListener('payment', onUpdate);
     document.addEventListener('visibilitychange', load);
     return () => {
       disposed = true;
       active?.abort();
       clearInterval(timer);
+      source?.removeEventListener('open', onUpdate);
+      source?.removeEventListener('payment', onUpdate);
       source?.close();
       document.removeEventListener('visibilitychange', load);
     };

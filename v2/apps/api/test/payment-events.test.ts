@@ -18,4 +18,17 @@ describe('PaymentEvents', () => {
     assert.deepEqual(received[0], { type: 'payment', data: payment });
     subscription.unsubscribe();
   });
+
+  it('completes an active stream when onModuleDestroy is called', () => {
+    const events = new PaymentEvents();
+    let completed = false;
+    const subscription = events.stream().subscribe({
+      complete: () => { completed = true; },
+    });
+
+    events.onModuleDestroy();
+
+    assert.equal(completed, true);
+    subscription.unsubscribe();
+  });
 });

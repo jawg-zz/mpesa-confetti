@@ -88,10 +88,52 @@ try {
   });
   assert.equal(fail.status, 201);
   assert.equal((await fail.json()).status, 'failed');
-  const succeed = await fetch(`${apiBase}/payments/${draft.id}/sandbox-result`, {
-    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ status: 'succeeded' }),
-  });
-  assert.equal((await succeed.json()).status, 'succeeded', 'failed sandbox outcome can later be corrected');
+
+  // Subscribe to the real SSE endpoint before the succeeding transition:
+  // PaymentEvents is process-local with no replay, so subscribing after the
+  // transition would miss the payment event. The AbortController timeout
+  // plus reader cancellation below guarantee this socket cannot hang the run.
+  const eventsController = new AbortController();
+  let eventsTimeout = setTimeout(() => eventsController.abort(), 10000);
+  let eventsReader;
+  try {
+    const eventsResponse = await fetch(`${apiBase}/payments/events`, {
+      signal: eventsController.signal,
+      headers: { accept: 'text/event-stream' },
+    });
+    assert.equal(eventsResponse.status, 200, 'SSE endpoint should return HTTP 200');
+    assert.match(eventsResponse.headers.get('content-type') ?? '', /text\/event-stream/, 'SSE endpoint should return content-type text/event-stream');
+    assert.ok(eventsResponse.body, 'SSE endpoint should return a readable stream body');
+    eventsReader = eventsResponse.body.getReader();
+
+    const succeed = await fetch(`${apiBase}/payments/${draft.id}/sandbox-result`, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ status: 'succeeded' }),
+    });
+    assert.equal((await succeed.json()).status, 'succeeded', 'failed sandbox outcome can later be corrected');
+
+    // Bound the read phase separately from the connect phase above.
+    clearTimeout(eventsTimeout);
+    eventsTimeout = setTimeout(() => eventsController.abort(), 10000);
+    const decoder = new TextDecoder();
+    const deadline = Date.now() + 10000;
+    let buffered = '';
+    let paymentEvent = '';
+    while (!paymentEvent && Date.now() < deadline) {
+      const { done, value } = await eventsReader.read();
+      if (done) break;
+      buffered += decoder.decode(value, { stream: true });
+      paymentEvent = buffered.split(/\r?\n\r?\n/).find(frame => frame.includes(draft.id) && frame.includes('succeeded')) ?? '';
+    }
+    assert.ok(paymentEvent, `timed out waiting for the succeeded SSE payment event for ${draft.id}; received:\n${buffered}`);
+    assert.match(paymentEvent, /event:\s*payment/, 'SSE frame should be a named payment event');
+    assert.ok(paymentEvent.includes(draft.id), 'SSE payment event should contain the payment id');
+    assert.ok(paymentEvent.includes('succeeded'), 'SSE payment event should contain the succeeded status');
+  } finally {
+    clearTimeout(eventsTimeout);
+    eventsController.abort();
+    try { await eventsReader?.cancel(); } catch { /* socket already aborted or closed */ }
+    try { eventsReader?.releaseLock(); } catch { /* reader already released */ }
+  }
   const regress = await fetch(`${apiBase}/payments/${draft.id}/sandbox-result`, {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ status: 'failed' }),
   });
@@ -124,7 +166,7 @@ try {
   const apiSource = await readFile(path.join(root, 'apps/api/src/module.ts'), 'utf8');
   assert.doesNotMatch(apiSource, /fetch\s*\(|axios|mpesa\.com|paystack|lago\.io/i, 'API has no payment-provider network client/integration');
   assert.match(apiSource, /CONFETTI_V2_SANDBOX_SIMULATOR/, 'simulator is explicit opt-in only');
-  console.log('Smoke check passed: API boot, explicit memory test adapter, durable repository contract, pending→failed→succeeded sandbox lifecycle, auth boundaries, no provider network integration, and built frontend.');
+  console.log('Smoke check passed: API boot, explicit memory test adapter, durable repository contract, pending→failed→succeeded sandbox lifecycle, real SSE payment-events endpoint (HTTP 200, text/event-stream, succeeded payment event), auth boundaries, no provider network integration, and built frontend.');
 } catch (error) {
   console.error(error);
   if (api?.output) console.error('API output:\n' + api.output);
