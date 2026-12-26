@@ -82,6 +82,23 @@ try {
   const healthResponse = await waitFor(`${apiBase}/health`, api);
   assert.deepEqual(await healthResponse.json(), { status: 'ok', mode: 'development', realPayments: false, rateLimiter: 'memory', trustProxyHops: 1 });
 
+  // Public pay config + disabled real-payment intake (smoke never enables
+  // real payments): /api/config reports sandbox mode, and POST /api/pay
+  // is 404 real-payments-disabled while the flag is off.
+  const payConfigResponse = await fetch(`${apiBase}/config`);
+  assert.equal(payConfigResponse.status, 200, 'GET /api/config should be public');
+  const payConfig = await payConfigResponse.json();
+  assert.equal(payConfig.realPayments, false, 'smoke deployment reports realPayments:false');
+  assert.equal(payConfig.sandbox, true, 'smoke deployment reports sandbox:true');
+  assert.equal(typeof payConfig.merchant, 'string', 'public config exposes a merchant name');
+  assert.equal(typeof payConfig.paybill, 'string', 'public config exposes a paybill');
+  const disabledPayResponse = await fetch(`${apiBase}/pay`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ method: 'mpesa', amount: 100, phone: '0712345678' }),
+  });
+  assert.equal(disabledPayResponse.status, 404, 'POST /api/pay must 404 while real payments are disabled');
+  assert.equal((await disabledPayResponse.json()).error, 'real-payments-disabled', 'disabled pay intake returns real-payments-disabled');
+
   const invalid = await fetch(`${apiBase}/payments`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ method: 'mpesa', amountMinor: 500, phone: '0712345678' }),

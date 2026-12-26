@@ -88,3 +88,35 @@ footer button:first-child{margin-left:auto}
 .accessGate button{background:#0d4d3c;border-color:#0d4d3c;color:#fff}
 .accessGate button:enabled:hover{background:#115446}
 .accessError{background:#ffe6df;color:#84271f;border-radius:12px;padding:12px 14px}
+.sandbox.liveMode b{background:#ddf4e7;color:#116444}
+.payPage{width:min(640px,92%)}
+.payLinks{display:flex;gap:18px;align-items:center}
+.payLinks a{color:inherit;font-weight:600;text-underline-offset:4px;min-height:44px;display:inline-flex;align-items:center}
+.payCard{margin-top:32px;background:#fffefa;border:1px solid #e4e3d9;border-radius:21px;box-shadow:0 6px 18px #382e1107;padding:32px}
+.payCard h1{font-size:32px}
+.payMerchant,.payHint{color:#586961}
+.payNotice{margin:16px 0 0;padding:12px 18px;border-radius:12px;background:#fff0cc;color:#855607}
+.payNotice[role=alert]{background:#ffe6df;color:#84271f;margin:16px 0 0}
+.payCard fieldset{border:0;margin:0;padding:0;min-width:0}
+.payCard legend{font-weight:700;margin-bottom:10px}
+.payToggle{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:18px}
+.payToggle button{min-height:46px}
+.payToggle button.active{background:#0d4d3c;border-color:#0d4d3c;color:#fff}
+.payField{display:flex;flex-direction:column;align-items:stretch;height:auto;padding:12px 13px;margin-bottom:14px;gap:6px;font-weight:600;text-align:left}
+.payField input{flex:1;width:100%;font-size:16px}
+.payCard fieldset:disabled{opacity:.6}
+.payError{background:#ffe6df;color:#84271f;border-radius:12px;padding:12px 14px;margin-bottom:14px}
+.payPrimary{background:#0d4d3c;border-color:#0d4d3c;color:#fff;width:100%;min-height:48px;font-size:15px}
+.payPrimary:enabled:hover{background:#115446}
+.payStatus h2{margin-bottom:12px}
+.payStatus p{overflow-wrap:anywhere;line-height:1.5}
+.payConfirmedAmount{font-size:28px;font-weight:700;letter-spacing:-.03em;color:#09382f}
+.payCheckoutBtn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 22px;border-radius:10px;background:#0d4d3c;color:#fff;font-weight:700;text-decoration:none}
+.payCheckoutBtn:hover{background:#115446}
+.payManual{background:#f5f5ee;border-radius:12px;padding:12px 14px}
+@media(max-width:560px){
+  .payCard{padding:22px 18px;margin-top:20px}
+  .payLinks{gap:12px}
+  .payLinks a{font-size:13px}
+  .payCard h1{font-size:27px}
+}

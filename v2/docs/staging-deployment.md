@@ -163,6 +163,17 @@ and never logged or returned):
 - `GET /api/config` (public): `{merchant, paybill, realPayments,
   sandbox}` from `MERCHANT_NAME` (default `Spidmax`) and
   `MPESA_SHORTCODE` (default `615395`). No secrets.
+- Browser UI live mode: the app fetches `/api/config` and, when
+  `realPayments` is true, the Dashboard and Counter screen show and
+  celebrate only live (`isSimulated: false`) payments under a Live
+  label (no sandbox/simulated wording, no Counter preview sample);
+  when false they keep the existing simulated-only sandbox behavior
+  and labels. The public `/pay` page (not behind the read-access
+  gate) fetches `/api/config` itself: with real payments off it shows
+  "Real payments are not enabled on this deployment" and disables its
+  form; with them on it posts to `POST /api/pay`, links out to the
+  card checkout URL when one is returned, and polls `GET /api/pay/:id`
+  until the payment confirms, fails, or times out.
 - Verified Lago webhook events (either webhook route above) are
   claimed by the live-payment processor into LIVE payments
   (`is_simulated=false`) — never shadow rows — idempotently by
@@ -561,11 +572,13 @@ Visibility caveats: because a promoted payment is written with
 `payerLabel` — copied from the shadow row (the Lago customer name) —
 therefore becomes publicly readable via `GET /api/payments` as part
 of the live payment summary; promotion publishes that label, which
-operators must keep in mind before promoting a row. The browser UI,
-however, is simulated-only — it keeps only rows with
-`isSimulated === true` (`apps/web/src/ui.tsx`) — so a promoted
-payment is filtered out of the UI lists/counters and does not
-trigger the simulated-success notice. Promotion also emits **no SSE
+operators must keep in mind before promoting a row. The browser UI
+is mode-dependent (`apps/web/src/ui.tsx`): in sandbox mode it keeps
+only rows with `isSimulated === true`, so a promoted payment is
+filtered out of the UI lists/counters and does not trigger the
+simulated-success notice; in live mode (`realPayments: true` from
+`/api/config`) it instead keeps only `isSimulated === false` rows
+and labels them Live, so promoted payments do appear there. Promotion also emits **no SSE
 event**: `ShadowPromotionService` depends only on the shadow and
 payment repositories (never on `PaymentEvents`), so subscribers are
 not notified when a shadow is promoted; the row is simply there on

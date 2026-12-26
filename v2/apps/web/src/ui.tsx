@@ -9,7 +9,36 @@ const date = new Intl.DateTimeFormat('en-GB', { ...zone, dateStyle: 'medium' });
 const time = new Intl.DateTimeFormat('en-GB', { ...zone, timeStyle: 'short' });
 const size = 8;
 
-function usePayments(onSuccess?: (batch: PaymentSummary[]) => void) {
+export interface PayConfig { merchant: string; paybill: string; realPayments: boolean; sandbox: boolean; }
+
+/** Public GET /api/config (no-store, 9s abort like the payments loader).
+ *  Defaults to sandbox (realPayments false) until the config loads or if
+ *  it fails, so simulated-only behavior is never silently replaced. */
+export function usePayConfig() {
+  const [config, setConfig] = useState<PayConfig | null>(null);
+  useEffect(() => {
+    const request = new AbortController();
+    const timeout = window.setTimeout(() => request.abort(), 9000);
+    void (async () => {
+      try {
+        const response = await fetch('/api/config', { signal: request.signal, cache: 'no-store' });
+        if (!response.ok || request.signal.aborted) return;
+        const data = await response.json() as Partial<PayConfig>;
+        if (request.signal.aborted) return;
+        setConfig({
+          merchant: typeof data.merchant === 'string' && data.merchant ? data.merchant : 'Spidmax',
+          paybill: typeof data.paybill === 'string' ? data.paybill : '',
+          realPayments: data.realPayments === true,
+          sandbox: data.sandbox !== false,
+        });
+      } catch { /* keep sandbox default */ } finally { clearTimeout(timeout); }
+    })();
+    return () => { clearTimeout(timeout); request.abort(); };
+  }, []);
+  return config;
+}
+
+function usePayments(onSuccess?: (batch: PaymentSummary[]) => void, realPayments = false) {
   const [rows, setRows] = useState<PaymentSummary[]>([]);
   const [updated, setUpdated] = useState<Date>();
   const [error, setError] = useState(false);
@@ -39,7 +68,7 @@ function usePayments(onSuccess?: (batch: PaymentSummary[]) => void) {
         }
         if (!response.ok) throw new Error();
         const data: PaymentSummary[] = await response.json();
-        const simulated = data.filter(p => p.isSimulated === true);
+        const simulated = data.filter(p => realPayments ? p.isSimulated === false : p.isSimulated === true);
         if (request.signal.aborted) throw new Error();
         const batch: PaymentSummary[] = [];
         for (const p of simulated) {
@@ -50,7 +79,7 @@ function usePayments(onSuccess?: (batch: PaymentSummary[]) => void) {
         }
         const count = batch.length;
         if (initialized && count && onSuccess) onSuccess(batch.reverse());
-        if (initialized && count && !onSuccess) setNotice({ text: `${count} new simulated payment${count === 1 ? '' : 's'} succeeded.` });
+        if (initialized && count && !onSuccess) setNotice({ text: `${count} new ${realPayments ? 'live' : 'simulated'} payment${count === 1 ? '' : 's'} succeeded.` });
         initialized = true;
         setRows(simulated);
         setUpdated(new Date());
@@ -88,7 +117,7 @@ function usePayments(onSuccess?: (batch: PaymentSummary[]) => void) {
       source?.close();
       document.removeEventListener('visibilitychange', load);
     };
-  }, [onSuccess]);
+  }, [onSuccess, realPayments]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(undefined), 4000);
@@ -159,8 +188,8 @@ function Artwork() {
   </svg>;
 }
 
-export function Dashboard() {
-  const { rows, updated, error, locked, busy, notice, refresh } = usePayments();
+export function Dashboard({ realPayments = false }: { realPayments?: boolean } = {}) {
+  const { rows, updated, error, locked, busy, notice, refresh } = usePayments(undefined, realPayments);
   const [query, search] = useState('');
   const [status, setStatus] = useState('');
   const [method, setMethod] = useState('');
@@ -177,12 +206,14 @@ export function Dashboard() {
   return <main>
     <header><div className="brand"><svg width="34" height="34" viewBox="-17 -17 34 34" aria-hidden="true">
       {Array.from({ length: 10 }, (_, i) => <rect key={i} x="-2.2" y="-16" width="4.4" height="11" rx="2" transform={`rotate(${36*i})`} fill={i % 3 ? 'currentColor' : '#d79c35'} />)}
-    </svg>confetti</div><div className="sandbox"><b>Sandbox</b> Simulated only · No real money</div></header>
-    <div className="heading"><h1>Payments</h1><a className="counterLink" href="/screen">Counter screen</a><div className="sync">
+    </svg>confetti</div>{realPayments
+      ? <div className="sandbox liveMode"><b>Live</b> Real payments</div>
+      : <div className="sandbox"><b>Sandbox</b> Simulated only · No real money</div>}</header>
+    <div className="heading"><h1>Payments</h1><a className="counterLink" href="/pay">New payment</a><a className="counterLink" href="/screen">Counter screen</a><div className="sync">
       {updated && <small>{error ? 'Last synced' : 'Updated'} {time.format(updated)} EAT</small>}
       <button disabled={busy} onClick={() => refresh.current()}><Icon name="refresh"/>Refresh</button>
     </div></div>
-    <section className="hero" aria-label="Simulated payment overview">
+    <section className="hero" aria-label={realPayments ? 'Live payment overview' : 'Simulated payment overview'}>
       <Artwork/><div className="label">Successful volume</div>
       <div className="total"><span>KES</span> {updated ? money.format(total / 100) : '—'}</div>
       <div className="stats">{statuses.map(s => <div key={s} className={s}>
@@ -210,7 +241,7 @@ export function Dashboard() {
         <span className={`pill ${p.status}`}>{p.status}</span>
         <strong>KES {money.format(p.amountMinor / 100)}</strong>
       </article>)}
-      {!matches.length && <div className="empty">{!updated ? busy ? 'Loading payments…' : 'Payments unavailable' : rows.length ? 'No matching payments. Try resetting the filters.' : 'No simulated payments yet.'}</div>}
+      {!matches.length && <div className="empty">{!updated ? busy ? 'Loading payments…' : 'Payments unavailable' : rows.length ? 'No matching payments. Try resetting the filters.' : realPayments ? 'No live payments yet.' : 'No simulated payments yet.'}</div>}
       {!!matches.length && <footer>Showing {start+1}–{Math.min(start+size,matches.length)} of {matches.length}
         <button aria-label="Previous page" disabled={!page} onClick={() => go(page-1)}><Icon name="left"/></button>
         <button aria-label="Next page" disabled={start+size >= matches.length} onClick={() => go(page+1)}><Icon name="right"/></button>
@@ -265,15 +296,15 @@ function useFullscreen() {
 const sample = { amountMinor: 125000, method: 'mpesa', id: 'SAMPLE', payerLabel: null } as const;
 const amount = (p: Pick<PaymentSummary, 'amountMinor'>) => money.format(p.amountMinor / 100);
 
-export function Counter() {
+export function Counter({ realPayments = false }: { realPayments?: boolean } = {}) {
   const [queue, enqueue] = useState<PaymentSummary[]>([]);
   const [preview, previewing] = useState(false);
   const receive = useRef((batch: PaymentSummary[]) => {
     previewing(false);
     enqueue(q => [...q, ...batch]);
   }).current;
-  const { rows, updated, error, locked, busy, refresh } = usePayments(receive);
-  const current = preview ? sample : queue[0];
+  const { rows, updated, error, locked, busy, refresh } = usePayments(receive, realPayments);
+  const current = preview && !realPayments ? sample : queue[0];
   useEffect(() => {
     if (!current) return;
     const timer = setTimeout(() => {
@@ -289,7 +320,7 @@ export function Counter() {
   return <div className="counter">
     <div className="ctBar">
       <div className="ctLogo">✳ confetti</div>
-      <strong>Sandbox · Simulated only · No real money</strong>
+      <strong>{realPayments ? 'Live payments' : 'Sandbox · Simulated only · No real money'}</strong>
       <nav><a href="/">Dashboard</a>{fullscreen}</nav>
     </div>
     <div className="ctBody">
@@ -298,18 +329,18 @@ export function Counter() {
         <div aria-live="polite" aria-atomic="true" className="ctMessage">
           <div key={current?.id}>
           {current ? <>
-            <b>{preview ? 'Preview sample' : 'Payment successful'}</b>
+            <b>{preview && !realPayments ? 'Preview sample' : 'Payment successful'}</b>
             <h1 style={{fontSize:`min(15cqw, ${150/amount(current).length}cqw, 15vh)`}}><small>KES</small> {amount(current)}</h1>
             <div>{methods[current.method]} · Ref {current.id.slice(-6)}</div>
             {current.payerLabel && <div className="ctPayer">From {current.payerLabel}</div>}
           </> : <>
             <b>Counter screen</b>
             <h1>{error ? 'Connection lost' : updated ? 'Waiting for payment' : 'Connecting…'}</h1>
-            <div>{error ? 'Updates paused' : 'Simulated payments appear here'}</div>
+            <div>{error ? 'Updates paused' : realPayments ? 'Live payments appear here' : 'Simulated payments appear here'}</div>
           </>}
         </div>
         </div>
-        <button disabled={!!current} onClick={() => previewing(true)}><span aria-hidden="true">▷</span> Preview</button>
+        {!realPayments && <button disabled={!!current} onClick={() => previewing(true)}><span aria-hidden="true">▷</span> Preview</button>}
       </div>
       <aside>
         <h2>Recent successes</h2>
@@ -328,4 +359,181 @@ export function Counter() {
       </aside>
     </div>
   </div>;
+}
+
+type PayMethod = 'mpesa' | 'card';
+interface InitiatePayResult { checkoutRequestID: string; method: PayMethod; paybill: string | null; accountReference: string; customerMessage: string; paymentUrl: string | null; }
+interface PollPayResult { status: 'pending' | 'confirmed' | 'failed'; checkoutRequestID: string; method: PayMethod; amount: number | null; amountMinor: number | null; paybill: string | null; accountReference: string; customerMessage: string; paymentUrl: string | null; }
+
+const DISABLED_MESSAGE = 'Real payments are not enabled on this deployment';
+const safeHttpUrl = (url: string | null | undefined) => typeof url === 'string' && /^https?:\/\//i.test(url) ? url : null;
+
+export function PayPage() {
+  const config = usePayConfig();
+  const realPayments = config?.realPayments === true;
+  const [method, setMethod] = useState<PayMethod>('mpesa');
+  const [amount, setAmount] = useState('');
+  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState<InitiatePayResult | null>(null);
+  const [poll, setPoll] = useState<PollPayResult | null>(null);
+  const [pollState, setPollState] = useState<'pending' | 'confirmed' | 'failed' | 'timeout' | null>(null);
+  const submitAbort = useRef<AbortController | undefined>(undefined);
+
+  // Editing any input restarts the flow: clears a previous result/error,
+  // which also tears down the polling effect below.
+  const restart = () => { setResult(null); setPoll(null); setPollState(null); setError(''); };
+  const edit = (fn: () => void) => () => { restart(); fn(); };
+
+  useEffect(() => () => submitAbort.current?.abort(), []);
+
+  const checkoutId = result?.checkoutRequestID;
+  useEffect(() => {
+    if (!checkoutId) return;
+    let stopped = false;
+    let inFlight = false;
+    let current: AbortController | undefined;
+    const startedAt = Date.now();
+    const tick = async () => {
+      if (stopped || inFlight) return;
+      if (Date.now() - startedAt > 180000) { stopped = true; setPollState('timeout'); return; }
+      inFlight = true;
+      current = new AbortController();
+      const timeout = window.setTimeout(() => current?.abort(), 9000);
+      try {
+        const response = await fetch(`/api/pay/${encodeURIComponent(checkoutId)}`, { signal: current.signal, cache: 'no-store' });
+        if (!response.ok || stopped) return;
+        const data = await response.json() as PollPayResult;
+        if (stopped || current.signal.aborted) return;
+        setPoll(data);
+        if (data.status === 'confirmed' || data.status === 'failed') { stopped = true; setPollState(data.status); }
+        else setPollState('pending');
+      } catch { /* transient poll failures retry on the next tick */ } finally {
+        clearTimeout(timeout);
+        inFlight = false;
+      }
+    };
+    void tick();
+    const timer = window.setInterval(() => { void tick(); }, 2500);
+    return () => { stopped = true; clearInterval(timer); current?.abort(); };
+  }, [checkoutId]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (submitting || !realPayments) return;
+    restart();
+    const amountKes = Number(amount);
+    if (!Number.isSafeInteger(amountKes) || amountKes < 1 || amountKes > 150000) {
+      setError('Enter a whole-KES amount between 1 and 150000.');
+      return;
+    }
+    if (method === 'mpesa' && !phone.trim()) { setError('Enter your M-Pesa phone number.'); return; }
+    if (method === 'card' && !email.trim()) { setError('Enter your email address for card payment.'); return; }
+    setSubmitting(true);
+    const request = submitAbort.current = new AbortController();
+    const timeout = window.setTimeout(() => request.abort(), 15000);
+    try {
+      const response = await fetch('/api/pay', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(method === 'mpesa' ? { method, amount: amountKes, phone: phone.trim() } : { method, amount: amountKes, email: email.trim() }),
+        signal: request.signal,
+        cache: 'no-store',
+      });
+      const data = await response.json().catch(() => null) as ({ error?: string; message?: string; retryAfterSeconds?: number } & Partial<InitiatePayResult>) | null;
+      if (request.signal.aborted) return;
+      if (response.status === 429) {
+        const retry = data?.retryAfterSeconds ?? Number(response.headers.get('Retry-After'));
+        setError(retry > 0 ? `Too many payment attempts. Try again shortly. Please wait ${retry} seconds.` : 'Too many payment attempts. Try again shortly.');
+        return;
+      }
+      if (response.status === 404 || data?.error === 'real-payments-disabled') { setError(DISABLED_MESSAGE); return; }
+      if (response.status === 400) { setError(data?.message || 'Please check your payment details and try again.'); return; }
+      if (!response.ok || !data?.checkoutRequestID) throw new Error();
+      setResult({
+        checkoutRequestID: data.checkoutRequestID,
+        method: data.method === 'card' ? 'card' : 'mpesa',
+        paybill: data.paybill ?? null,
+        accountReference: data.accountReference ?? data.checkoutRequestID,
+        customerMessage: data.customerMessage ?? 'Complete your payment to finish.',
+        paymentUrl: data.paymentUrl ?? null,
+      });
+      setPoll(null);
+      setPollState('pending');
+    } catch {
+      if (!request.signal.aborted) setError('Payment could not be started. Please try again.');
+    } finally {
+      clearTimeout(timeout);
+      if (!request.signal.aborted) setSubmitting(false);
+    }
+  }
+
+  const checkoutUrl = safeHttpUrl(poll?.paymentUrl ?? result?.paymentUrl);
+  const displayAmount = poll?.amount != null ? money.format(poll.amount) : Number.isFinite(Number(amount)) && amount ? money.format(Number(amount)) : null;
+  const reference = poll?.accountReference || result?.accountReference || result?.checkoutRequestID;
+
+  return <main className="payPage">
+    <header><div className="brand"><svg width="34" height="34" viewBox="-17 -17 34 34" aria-hidden="true">
+      {Array.from({ length: 10 }, (_, i) => <rect key={i} x="-2.2" y="-16" width="4.4" height="11" rx="2" transform={`rotate(${36*i})`} fill={i % 3 ? 'currentColor' : '#d79c35'} />)}
+    </svg>confetti</div><nav className="payLinks"><a href="/">Dashboard</a><a href="/screen">Counter screen</a></nav></header>
+
+    <section className="payCard" aria-label="Make a payment">
+      <h1>Make a payment</h1>
+      {config?.merchant && <p className="payMerchant">Paying {config.merchant}</p>}
+      {!config && <p className="payNotice" role="status">Loading payment options…</p>}
+      {config && !realPayments && <p className="payNotice" role="alert">{DISABLED_MESSAGE}</p>}
+
+      {result && pollState !== null ? <div className="payStatus" role="status">
+        {pollState === 'confirmed' && <>
+          <h2>Payment confirmed</h2>
+          {displayAmount && <p className="payConfirmedAmount">KES {displayAmount}</p>}
+          <p>{methods[poll?.method ?? result.method]} · Reference {reference}</p>
+        </>}
+        {pollState === 'failed' && <>
+          <h2>Payment not completed</h2>
+          <p>This payment was not confirmed. Please try again, or contact the merchant if you need help.</p>
+          <button type="button" className="payPrimary" onClick={restart}>Try again</button>
+        </>}
+        {pollState === 'timeout' && <>
+          <h2>Still waiting for confirmation</h2>
+          <p>We could not confirm this payment yet. Please check with the merchant, and keep your reference: {reference}.</p>
+          <button type="button" className="payPrimary" onClick={restart}>Start a new payment</button>
+        </>}
+        {pollState === 'pending' && <>
+          <h2>Waiting for payment confirmation…</h2>
+          <p>{poll?.customerMessage || result.customerMessage}</p>
+          {result.method === 'mpesa' && (result.paybill || result.accountReference) && <p className="payManual">
+            {result.paybill && <>Paybill: <strong>{result.paybill}</strong></>}
+            {result.paybill && result.accountReference && <> · </>}
+            <>Account reference: <strong>{result.accountReference}</strong></>
+          </p>}
+          {reference && <p>Reference: {reference}</p>}
+          {checkoutUrl && <p><a className="payCheckoutBtn" href={checkoutUrl} target="_blank" rel="noopener noreferrer">Open card checkout</a></p>}
+        </>}
+      </div> : <form onSubmit={submit}>
+        <fieldset disabled={!realPayments || submitting}>
+          <legend>Payment method</legend>
+          <div className="payToggle" role="group" aria-label="Payment method">
+            <button type="button" aria-pressed={method === 'mpesa'} className={method === 'mpesa' ? 'active' : ''} onClick={edit(() => setMethod('mpesa'))}>M-PESA</button>
+            <button type="button" aria-pressed={method === 'card'} className={method === 'card' ? 'active' : ''} onClick={edit(() => setMethod('card'))}>Card</button>
+          </div>
+          <label className="payField">Amount (KES)
+            <input type="number" step={1} min={1} max={150000} inputMode="numeric" placeholder="e.g. 500" value={amount} onChange={e => edit(() => setAmount(e.target.value))()} />
+          </label>
+          {method === 'mpesa'
+            ? <label className="payField">M-PESA phone number
+                <input type="tel" inputMode="tel" autoComplete="tel" placeholder="07…" value={phone} onChange={e => edit(() => setPhone(e.target.value))()} />
+              </label>
+            : <label className="payField">Email address
+                <input type="email" inputMode="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={e => edit(() => setEmail(e.target.value))()} />
+              </label>}
+          {error && <div role="alert" className="payError">{error}</div>}
+          <button type="submit" className="payPrimary" disabled={!realPayments || submitting}>{submitting ? 'Starting payment…' : 'Pay now'}</button>
+        </fieldset>
+      </form>}
+      {result && pollState === 'pending' && <p className="payHint">Keep this page open while payment is confirmed.</p>}
+    </section>
+  </main>;
 }

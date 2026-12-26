@@ -1,6 +1,15 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { Dashboard, Counter } from './ui';
+import { Dashboard, Counter, PayPage, usePayConfig } from './ui';
 import './style.css';
 import './counter.css';
-createRoot(document.getElementById('root')!).render(<React.StrictMode>{['/screen','/screen/'].includes(location.pathname) ? <Counter /> : <Dashboard />}</React.StrictMode>);
+
+function App() {
+  const config = usePayConfig();
+  const realPayments = config?.realPayments === true;
+  if (['/pay', '/pay/'].includes(location.pathname)) return <PayPage />;
+  if (['/screen', '/screen/'].includes(location.pathname)) return <Counter realPayments={realPayments} />;
+  return <Dashboard realPayments={realPayments} />;
+}
+
+createRoot(document.getElementById('root')!).render(<React.StrictMode><App /></React.StrictMode>);
