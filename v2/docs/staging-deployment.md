@@ -8,7 +8,7 @@ This is an isolated staging recipe for the `v2/` workspace. It does not modify t
 - Staging-only `CONFETTI_V2_ADMIN_TOKEN` and `CONFETTI_V2_DB_PASSWORD` values. Compose refuses to start without them. Do not use production credentials. For local staging, copy `deploy/.env.example` to `deploy/.env` and replace both placeholders with unique long random values (for example, `openssl rand -hex 32`; hex is convenient for the database password used in `DATABASE_URL`). `.env` is ignored by the v2 Docker build context.
 - Optional `CONFETTI_V2_WEB_PORT` (defaults to `8080`). The browser-facing app and API health route are served on that port, at `/` and `/api/health` respectively.
 
-Compose starts a private PostgreSQL 16 service with a named v2 staging volume, waits for `pg_isready`, then starts the API. The API connects using `DATABASE_URL`, applies the idempotent additive `database/migrations/001_v2_foundation.sql` and `database/migrations/002_webhook_inbox.sql` migrations at startup, in order, and records both versions (`001_v2_foundation` and `002_webhook_inbox`) in `confetti_v2.schema_migrations`. Only objects in the `confetti_v2` schema are created; no legacy table is changed. The API binds `0.0.0.0:4101` inside Compose, not on the host. Health checks gate web startup.
+Compose starts a private PostgreSQL 16 service with a named v2 staging volume, waits for `pg_isready`, then starts the API. The API connects using `DATABASE_URL`, applies the idempotent additive `database/migrations/001_v2_foundation.sql`, `database/migrations/002_webhook_inbox.sql`, and `database/migrations/003_shadow_payments.sql` migrations at startup, in order, and records all three versions (`001_v2_foundation`, `002_webhook_inbox`, and `003_shadow_payments`) in `confetti_v2.schema_migrations`. Only objects in the `confetti_v2` schema are created; no legacy table is changed. The API binds `0.0.0.0:4101` inside Compose, not on the host. Health checks gate web startup.
 
 ## Build and run
 
@@ -42,10 +42,12 @@ Content-Type: application/json
 foundation for Lago webhooks. It stores verified events in
 `confetti_v2.webhook_inbox` (via `002_webhook_inbox.sql`) and does
 **not** match payments, call any provider, create payments, or produce
-SSE payment events. Payment processing is not implemented yet: no
-code in this milestone turns a Lago webhook into a payment, invoice,
-subscription, or payment-status change, and a stored webhook must not
-be treated as proof of funds received.
+SSE payment events. A separate, admin-triggered step (below)
+projects a verified event into the separate `confetti_v2.shadow_payments`
+table (via `003_shadow_payments.sql`); that step never creates or
+changes a live payment, invoice, subscription, or payment-status
+change, and a stored webhook must not be treated as proof of funds
+received.
 
 The endpoint is enabled only when `CONFETTI_V2_LAGO_WEBHOOKS === "true"`
 and `NODE_ENV !== "production"`; otherwise it returns 404. The Compose
@@ -99,9 +101,10 @@ returns `200 {"ok":true}`; a redelivery with the same
 whitespace variations of the same payload, or a fresh unsigned
 `X-Lago-Unique-Key` — returns `200 {"ok":true,"duplicate":true}` and
 stores nothing new. Store failures return 500. Rows start
-unprocessed (`processed_at` and `locked_at` are null); a later,
-separately reviewed processing step would claim and process pending
-rows — that step does not exist yet.
+unprocessed (`processed_at`, `locked_at`, and `processing_result` are
+null, `attempts` is 0); the admin-triggered shadow processing step
+below claims and processes pending rows. There is no background
+worker yet.
 
 `GET /api/admin/webhook-inbox` returns inbox stats
 (`{"total": <number>, "pending": <number>}`, where pending counts
@@ -121,6 +124,91 @@ database volume) before sending anything beyond synthetic test
 events to this endpoint. Do not send production Lago webhooks to
 staging.
 
+### Lago shadow payments (admin-triggered, separate table)
+
+Verified inbox events can be projected into a separate shadow table —
+`confetti_v2.shadow_payments` (via `003_shadow_payments.sql`, which
+also adds `attempts`, `last_error`, and `processing_result` columns to
+`confetti_v2.webhook_inbox`) — without touching live payments. Shadow
+rows are not live payments: they are never written to
+`confetti_v2.payments`, never returned by `GET /api/payments`, never
+emitted on the SSE payment feed, and never exposed publicly. They are
+an operator-only reconciliation aid, still not proof of funds
+received.
+
+Processing is explicit and admin-triggered; there is **no background
+polling or worker** in this step. An operator calls:
+
+```http
+POST /api/admin/shadow-payments/process
+Authorization: Bearer <CONFETTI_V2_ADMIN_TOKEN>
+```
+
+Both shadow endpoints require the same `CONFETTI_V2_ADMIN_TOKEN`
+bearer as the other admin routes. The process endpoint returns 404
+unless `CONFETTI_V2_LAGO_SHADOW_PROCESSING === "true"` and
+`NODE_ENV !== "production"`. It processes up to 20 pending inbox rows
+and returns counts as
+`{"claimed": <n>, "stored": <n>, "duplicates": <n>, "ignored": <n>, "errors": <n>}`.
+The Compose staging recipe passes the flag through from the
+environment (`CONFETTI_V2_LAGO_SHADOW_PROCESSING`, Compose default
+`false`); set it to `"true"` in the staging environment to enable the
+endpoint. This flag is separate from `CONFETTI_V2_LAGO_WEBHOOKS`,
+which only enables event ingestion.
+
+Per claimed row, the processor claims pending rows with
+`FOR UPDATE SKIP LOCKED` (a lock older than 1 minute is treated as
+stale and reclaimable, and each claim increments `attempts`), runs a
+pure mapper, inserts any shadow candidate, and marks the inbox row
+processed (`processed_at = now()`, `processing_result` set to
+`mapped`, `ignored`, or `error`, with `last_error` recording the
+ignore reason or error message). A failure on one row is counted as
+an error and marked `error`; it never aborts the batch.
+
+The mapper is deliberately strict and never guesses:
+
+- The invoice is taken from `event.invoice` or
+  `event.payment.payable`; a missing/non-object invoice is ignored.
+- `payment_status` must be present and, case-insensitively, be
+  `succeeded` or `paid`; anything else (e.g. `pending`, `failed`) is
+  ignored.
+- The provider reference is `invoice.lago_id` or `invoice.id` and
+  must be a non-empty string.
+- `total_amount_cents` must be an integer in
+  `100..100000000` and is mapped directly to `amount_minor`.
+- Currency must be absent or `KES` (it is stored as `KES`); any other
+  currency is ignored.
+- The payer label comes from `invoice.customer.name` or
+  `event.customer.name` when a non-empty string, else null;
+  `organization_id` and the event type (`webhook_type`/`webhookType`)
+  are stored when strings, else null.
+- `method` is null unless a clear string payment method is present;
+  it is never inferred from the event type or amounts.
+
+Idempotency is enforced at both layers: inbox dedupe (canonical
+payload key, above) stops a redelivered event from being stored
+twice, and `UNIQUE(provider, provider_reference)` on
+`confetti_v2.shadow_payments` — written with
+`ON CONFLICT (provider, provider_reference) DO NOTHING` — stops a
+second projection of the same Lago invoice from creating a duplicate
+shadow row (it is counted as a duplicate instead). Re-running the
+process endpoint after a successful run therefore claims zero rows
+and changes nothing.
+
+`GET /api/admin/shadow-payments` returns
+`{"total": <number>, "rows": [<most recent 20>]}` behind the admin
+bearer. Each row exposes only allowlisted safe fields (`id`,
+`provider`, `providerReference`, `status`, `method`, `amountMinor`,
+`currency`, `payerLabel`, `organizationId`, `eventType`,
+`sourceWebhookId`, `createdAt`) — never the raw webhook payload.
+
+Privacy caveat: shadow rows copy a small subset of the webhook
+payload (payer label, organization and invoice identifiers, amount)
+into a second table. Treat `confetti_v2.shadow_payments` like the
+inbox: staging-only, admin-only access, no payloads in tickets, logs,
+or the browser, no retention/redaction job yet, and no production
+Lago webhooks to staging.
+
 ### Live payment updates
 
 `GET /api/payments/events` is a server-sent event stream. It emits a named `payment` event after a draft is created or its status changes, plus a 15-second `ping` heartbeat. The browser treats each event as an invalidation signal and re-fetches `GET /api/payments`; the API stays authoritative. Five-second polling remains as a fallback if the stream is unavailable. The client also resyncs on reconnect: EventSource fires `open` on the initial connection and on every automatic reconnect, and the payments hook calls the same load/refresh path on `open` (with its existing queued-fetch behaviour, so an in-flight fetch triggers one follow-up fetch rather than overlapping requests). That reconnect resync recovers any events missed while disconnected by re-reading `GET /api/payments`; it does not add server-side replay history.
@@ -137,7 +225,7 @@ npm test
 npm run smoke
 ```
 
-The smoke runner boots compiled API and web processes on loopback using the explicit in-memory **test adapter**, not PostgreSQL. It checks creation/readback, pending → failed → succeeded, rejection of unauthenticated simulation and terminal regression, and source-level absence of provider clients. It never contacts a payment provider. Its SSE smoke coverage opens the real `GET /api/payments/events` endpoint before the succeeding sandbox transition (the stream has no replay), asserts HTTP 200 with `content-type: text/event-stream`, then reads the named `payment` event for that draft and asserts it contains the draft's payment id and `succeeded` status. The SSE socket is bounded by an abort timeout and cancelled in a `finally` block, so a missing event fails the smoke run instead of hanging it. PostgreSQL repository behavior is covered at a mocked SQL boundary. To verify real persistence in a deployment, use the isolated Compose staging database and restart the API container after creating a record; no existing or live database should be targeted by tests.
+The smoke runner boots compiled API and web processes on loopback using the explicit in-memory **test adapter**, not PostgreSQL. It checks creation/readback, pending → failed → succeeded, rejection of unauthenticated simulation and terminal regression, and source-level absence of provider clients. It never contacts a payment provider. Its SSE smoke coverage opens the real `GET /api/payments/events` endpoint before the succeeding sandbox transition (the stream has no replay), asserts HTTP 200 with `content-type: text/event-stream`, then reads the named `payment` event for that draft and asserts it contains the draft's payment id and `succeeded` status. Its Lago shadow coverage posts one signed successful invoice event in addition to the earlier inbox events, calls the admin process endpoint and asserts the counts, the drained inbox stats (`pending: 0`), and the single shadow row's `providerReference`/`amountMinor`/`status`/`payerLabel`/`organizationId`/`eventType`, then re-runs processing and asserts zero claimed rows and no duplicate shadow payment. The SSE socket is bounded by an abort timeout and cancelled in a `finally` block, so a missing event fails the smoke run instead of hanging it. PostgreSQL repository behavior is covered at a mocked SQL boundary. To verify real persistence in a deployment, use the isolated Compose staging database and restart the API container after creating a record; no existing or live database should be targeted by tests.
 
 ## Stop and data lifecycle
 
@@ -149,4 +237,4 @@ This leaves the named staging database volume in place. Removing it is destructi
 
 ## Staging-only limitations and no cutover
 
-This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider payment verification or payment processing: the Lago webhook inbox above only verifies signatures and stores events durably, and payment processing is not implemented yet. There is also no production authentication/session design, TLS/ingress, rate limiting, production secret manager, or operational approval. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use.
+This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider payment verification or live payment processing: the Lago webhook inbox above only verifies signatures and stores events durably, and the admin-triggered step above only projects selected verified events into the separate shadow table. There is no background worker, no polling, and no code path from a Lago webhook to a live payment or payment-status change. There is also no production authentication/session design, TLS/ingress, rate limiting, production secret manager, or operational approval. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use.

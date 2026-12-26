@@ -13,9 +13,14 @@ import { canonicalJsonEqual, deriveLagoUniqueKey, verifyLagoSignature } from './
 import { MemoryWebhookInboxRepository } from './webhooks/memory.repository';
 import { PostgresWebhookInboxRepository } from './webhooks/postgres.repository';
 import type { WebhookInboxRepository } from './webhooks/repository';
+import { MemoryShadowPaymentRepository } from './payments/shadow.memory.repository';
+import { PostgresShadowPaymentRepository } from './payments/shadow.postgres.repository';
+import { ShadowPaymentsService } from './payments/shadow-payments.service';
+import type { ShadowPaymentRepository } from './payments/shadow.repository';
 
 const PAYMENT_REPOSITORY = 'PAYMENT_REPOSITORY';
 const WEBHOOK_INBOX_REPOSITORY = 'WEBHOOK_INBOX_REPOSITORY';
+const SHADOW_PAYMENT_REPOSITORY = 'SHADOW_PAYMENT_REPOSITORY';
 const memoryStorage = process.env.CONFETTI_V2_STORAGE === 'memory';
 if (!memoryStorage && !process.env.DATABASE_URL) throw new Error('DATABASE_URL is required unless the explicit local memory test adapter is selected.');
 if (memoryStorage && process.env.NODE_ENV === 'staging') throw new Error('The in-memory adapter is forbidden in staging; configure PostgreSQL.');
@@ -45,6 +50,8 @@ class WebhookInboxService {
   constructor(private readonly inbox: WebhookInboxRepository) {}
   enqueue(input: Parameters<WebhookInboxRepository['enqueue']>[0]) { return this.inbox.enqueue(input); }
   stats() { return this.inbox.stats(); }
+  claimPending(limit?: number) { return this.inbox.claimPending(limit); }
+  markProcessed(id: number | string, result: string, error?: string | null) { return this.inbox.markProcessed(id, result, error); }
 }
 
 function webhookTypeFrom(value: unknown): string | null {
@@ -97,7 +104,7 @@ function authorizeAdmin(authorization?: string) {
   }
 }
 @Controller('admin') class AdminController {
-  constructor(private readonly webhookInbox: WebhookInboxService) {}
+  constructor(private readonly webhookInbox: WebhookInboxService, private readonly shadowPayments: ShadowPaymentsService) {}
   @Get('status') status(@Headers('authorization') authorization?: string) {
     authorizeAdmin(authorization);
     return { status: 'ok', service: 'confetti-v2-api' };
@@ -105,6 +112,17 @@ function authorizeAdmin(authorization?: string) {
   @Get('webhook-inbox') webhookInboxStats(@Headers('authorization') authorization?: string) {
     authorizeAdmin(authorization);
     return this.webhookInbox.stats();
+  }
+  @Get('shadow-payments') shadowPaymentList(@Headers('authorization') authorization?: string) {
+    authorizeAdmin(authorization);
+    return this.shadowPayments.listRecent(20);
+  }
+  @Post('shadow-payments/process') @HttpCode(200) async processShadowPayments(@Headers('authorization') authorization?: string) {
+    authorizeAdmin(authorization);
+    if (process.env.CONFETTI_V2_LAGO_SHADOW_PROCESSING !== 'true' || process.env.NODE_ENV === 'production') {
+      throw new NotFoundException({ error: 'shadow-processing-disabled' });
+    }
+    return this.shadowPayments.processPending(20);
   }
 }
 // Lago headers: X-Lago-Signature, X-Lago-Signature-Algorithm (default jwt), X-Lago-Unique-Key
@@ -185,6 +203,13 @@ const webhookInboxRepositoryProvider = {
     : new PostgresWebhookInboxRepository(pool!),
   inject: ['V2_MIGRATIONS_READY'],
 };
+const shadowPaymentRepositoryProvider = {
+  provide: SHADOW_PAYMENT_REPOSITORY,
+  useFactory: (_migrationsReady: boolean): ShadowPaymentRepository => memoryStorage
+    ? new MemoryShadowPaymentRepository()
+    : new PostgresShadowPaymentRepository(pool!),
+  inject: ['V2_MIGRATIONS_READY'],
+};
 const repositoryProvider = {
   provide: PAYMENT_REPOSITORY,
   useFactory: (_migrationsReady: boolean): PaymentRepository => memoryStorage
@@ -194,5 +219,5 @@ const repositoryProvider = {
 };
 @Module({
   controllers: [HealthController, PaymentsController, AdminController, LagoWebhookController],
-  providers: [repositoryProvider, webhookInboxRepositoryProvider, migrationProvider, PaymentEvents, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }, { provide: WebhookInboxService, useFactory: (repo: WebhookInboxRepository) => new WebhookInboxService(repo), inject: [WEBHOOK_INBOX_REPOSITORY] }],
+  providers: [repositoryProvider, webhookInboxRepositoryProvider, shadowPaymentRepositoryProvider, migrationProvider, PaymentEvents, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }, { provide: WebhookInboxService, useFactory: (repo: WebhookInboxRepository) => new WebhookInboxService(repo), inject: [WEBHOOK_INBOX_REPOSITORY] }, { provide: ShadowPaymentsService, useFactory: (inbox: WebhookInboxRepository, shadows: ShadowPaymentRepository) => new ShadowPaymentsService(inbox, shadows), inject: [WEBHOOK_INBOX_REPOSITORY, SHADOW_PAYMENT_REPOSITORY] }],
 }) export class AppModule {}

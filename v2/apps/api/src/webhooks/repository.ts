@@ -16,9 +16,28 @@ export interface WebhookInboxStats {
   pending: number;
 }
 
+export interface ClaimedWebhookInboxRow {
+  id: number | string;
+  webhookType: string | null;
+  payload: unknown;
+}
+
+export type WebhookInboxClaimedRow = ClaimedWebhookInboxRow;
+export type ClaimedWebhookRow = ClaimedWebhookInboxRow;
+
+export type WebhookProcessingResult = 'mapped' | 'ignored' | 'error';
+
 export interface WebhookInboxRepository {
   enqueue(input: WebhookInboxEnqueueInput): Promise<WebhookInboxEnqueueResult>;
   stats(): Promise<WebhookInboxStats>;
+  claimPending(limit?: number): Promise<ClaimedWebhookInboxRow[]>;
+  markProcessed(id: number | string, result: string, error?: string | null): Promise<void>;
+}
+
+/** Normalizes an optional limit: undefined/non-finite -> fallback, never negative. */
+export function sanitizeClaimLimit(limit: number | undefined, fallback = 20): number {
+  if (limit === undefined || !Number.isFinite(limit)) return fallback;
+  return Math.max(0, Math.floor(limit));
 }
 
 export type EnqueueWebhookInput = WebhookInboxEnqueueInput;

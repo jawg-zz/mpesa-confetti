@@ -32,6 +32,7 @@ services:
       CONFETTI_V2_ADMIN_TOKEN: ${CONFETTI_V2_ADMIN_TOKEN:?Set a staging-only admin bearer token in the environment}
       CONFETTI_V2_LAGO_WEBHOOKS: ${CONFETTI_V2_LAGO_WEBHOOKS:-false}
       CONFETTI_V2_LAGO_PUBLIC_KEY_B64: ${CONFETTI_V2_LAGO_PUBLIC_KEY_B64:-}
+      CONFETTI_V2_LAGO_SHADOW_PROCESSING: ${CONFETTI_V2_LAGO_SHADOW_PROCESSING:-false}
     expose:
       - "4101"
     networks:

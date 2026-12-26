@@ -75,7 +75,7 @@ try {
     return `${headerSegment}.${payloadSegment}.${signer.sign(signingKey).toString('base64url')}`;
   }
   api = launch(process.execPath, ['apps/api/dist/main.js'], {
-    NODE_ENV: 'development', CONFETTI_BIND_HOST: '127.0.0.1', PORT: String(apiPort), CONFETTI_V2_ADMIN_TOKEN: token, CONFETTI_V2_STORAGE: 'memory', CONFETTI_V2_SANDBOX_SIMULATOR: 'true', CONFETTI_V2_LAGO_WEBHOOKS: 'true', CONFETTI_V2_LAGO_PUBLIC_KEY_B64: lagoPublicKeyB64,
+    NODE_ENV: 'development', CONFETTI_BIND_HOST: '127.0.0.1', PORT: String(apiPort), CONFETTI_V2_ADMIN_TOKEN: token, CONFETTI_V2_STORAGE: 'memory', CONFETTI_V2_SANDBOX_SIMULATOR: 'true', CONFETTI_V2_LAGO_WEBHOOKS: 'true', CONFETTI_V2_LAGO_PUBLIC_KEY_B64: lagoPublicKeyB64, CONFETTI_V2_LAGO_SHADOW_PROCESSING: 'true',
   });
   web = launch(process.execPath, ['../../node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'], {}, path.join(root, 'apps/web'));
 
@@ -250,6 +250,63 @@ try {
   assert.equal(inboxStatsResponse.status, 200, 'configured local fixture bearer should authorize webhook inbox stats');
   assert.deepEqual(await inboxStatsResponse.json(), { total: 4, pending: 4 }, 'four distinct Lago events are stored once each and remain pending; duplicates and rejected deliveries store nothing');
 
+  // Lago shadow payments: one signed successful invoice event on top of
+  // the four pending events above. Admin-triggered processing claims
+  // all five pending rows (up to 20), maps only the successful one
+  // into the separate shadow table, and ignores the other four (none
+  // carries a succeeded/paid payment_status). Shadow rows are
+  // admin-only: no public exposure, no live payment, no SSE payment.
+  const deniedShadowList = await fetch(`${apiBase}/admin/shadow-payments`);
+  assert.equal(deniedShadowList.status, 401, 'shadow payments list must deny a missing bearer');
+  const deniedShadowProcess = await fetch(`${apiBase}/admin/shadow-payments/process`, { method: 'POST' });
+  assert.equal(deniedShadowProcess.status, 401, 'shadow payments processing must deny a missing bearer');
+  const shadowEvent = {
+    webhook_type: 'invoice.payment_succeeded',
+    organization_id: 'smoke-org-1',
+    invoice: {
+      lago_id: 'smoke-shadow-invoice-1',
+      payment_status: 'succeeded',
+      total_amount_cents: 2500,
+      currency: 'KES',
+      customer: { name: 'Smoke Payer' },
+    },
+  };
+  const shadowResponse = await lagoPost(lagoToken(shadowEvent), JSON.stringify(shadowEvent));
+  assert.equal(shadowResponse.status, 200, 'signed successful Lago invoice event should be accepted');
+  assert.deepEqual(await shadowResponse.json(), { ok: true });
+  const processResponse = await fetch(`${apiBase}/admin/shadow-payments/process`, {
+    method: 'POST', headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(processResponse.status, 200, 'admin shadow processing should succeed with the configured flag');
+  assert.deepEqual(await processResponse.json(), { claimed: 5, stored: 1, duplicates: 0, ignored: 4, errors: 0 }, 'processing claims the five pending rows: one mapped, four ignored, no errors');
+  const processedInboxResponse = await fetch(`${apiBase}/admin/webhook-inbox`, { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(processedInboxResponse.status, 200, 'admin bearer should authorize webhook inbox stats after processing');
+  assert.deepEqual(await processedInboxResponse.json(), { total: 5, pending: 0 }, 'all five Lago events are now processed; none remain pending');
+  const shadowListResponse = await fetch(`${apiBase}/admin/shadow-payments`, { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(shadowListResponse.status, 200, 'admin bearer should authorize the shadow payments list');
+  const shadowList = await shadowListResponse.json();
+  assert.equal(shadowList.total, 1, 'exactly one shadow payment is stored');
+  assert.equal(shadowList.rows.length, 1, 'shadow payments list returns the single stored row');
+  assert.equal(shadowList.rows[0].providerReference, 'smoke-shadow-invoice-1', 'shadow providerReference is the Lago invoice lago_id');
+  assert.equal(shadowList.rows[0].amountMinor, 2500, 'shadow amountMinor is total_amount_cents mapped directly');
+  assert.equal(shadowList.rows[0].status, 'succeeded', 'shadow status is succeeded');
+  assert.equal(shadowList.rows[0].payerLabel, 'Smoke Payer', 'shadow payerLabel comes from invoice.customer.name');
+  assert.equal(shadowList.rows[0].organizationId, 'smoke-org-1', 'shadow organizationId comes from organization_id');
+  assert.equal(shadowList.rows[0].eventType, 'invoice.payment_succeeded', 'shadow eventType comes from webhook_type');
+  assert.equal(shadowList.rows[0].provider, 'lago', 'shadow provider is lago');
+  assert.equal(shadowList.rows[0].currency, 'KES', 'shadow currency is KES');
+  assert.equal(shadowList.rows[0].method, null, 'shadow method is never guessed when no clear payment method is present');
+  const publicAfterShadow = await (await fetch(`${apiBase}/payments`)).json();
+  assert.equal(publicAfterShadow.length, 1, 'shadow processing creates no live payment row');
+  assert.equal(publicAfterShadow[0].id, draft.id, 'the only public payment remains the local draft');
+  const reprocessResponse = await fetch(`${apiBase}/admin/shadow-payments/process`, {
+    method: 'POST', headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(reprocessResponse.status, 200, 're-running admin shadow processing should succeed');
+  assert.deepEqual(await reprocessResponse.json(), { claimed: 0, stored: 0, duplicates: 0, ignored: 0, errors: 0 }, 're-processing claims nothing and stores no duplicate');
+  const shadowAfterReprocess = await (await fetch(`${apiBase}/admin/shadow-payments`, { headers: { authorization: `Bearer ${token}` } })).json();
+  assert.equal(shadowAfterReprocess.total, 1, 're-processing creates no duplicate shadow payment');
+
   const htmlResponse = await waitFor(webBase, web);
   const html = await htmlResponse.text();
   assert.match(html, /<div id="root"><\/div>/, 'built frontend entry HTML should contain the app mount');
@@ -264,7 +321,7 @@ try {
   const apiSource = await readFile(path.join(root, 'apps/api/src/module.ts'), 'utf8');
   assert.doesNotMatch(apiSource, /fetch\s*\(|axios|mpesa\.com|paystack|lago\.io/i, 'API has no payment-provider network client/integration');
   assert.match(apiSource, /CONFETTI_V2_SANDBOX_SIMULATOR/, 'simulator is explicit opt-in only');
-  console.log('Smoke check passed: API boot, explicit memory test adapter, durable repository contract, pending→failed→succeeded sandbox lifecycle, real SSE payment-events endpoint (HTTP 200, text/event-stream, succeeded payment event), auth boundaries, signature-verified Lago webhook inbox (200 valid signed body match, duplicate via canonical payload with fresh X-Lago-Unique-Key ignored, key-order dedupe, whitespace-variant acceptance, 400 webhook-body-mismatch and malformed JSON, 401 invalid signature and non-jwt algorithm header, 400 missing raw body, admin stats), no provider network integration, and built frontend.');
+  console.log('Smoke check passed: API boot, explicit memory test adapter, durable repository contract, pending→failed→succeeded sandbox lifecycle, real SSE payment-events endpoint (HTTP 200, text/event-stream, succeeded payment event), auth boundaries, signature-verified Lago webhook inbox (200 valid signed body match, duplicate via canonical payload with fresh X-Lago-Unique-Key ignored, key-order dedupe, whitespace-variant acceptance, 400 webhook-body-mismatch and malformed JSON, 401 invalid signature and non-jwt algorithm header, 400 missing raw body, admin stats), admin-triggered Lago shadow payments (one signed successful invoice event processed into the separate shadow table, counts asserted, inbox {total:5,pending:0}, shadow {total:1} with matching providerReference/amountMinor/status/payerLabel/organizationId/eventType, re-processing claims zero with no duplicate, no live payment created), no provider network integration, and built frontend.');
 } catch (error) {
   console.error(error);
   if (api?.output) console.error('API output:\n' + api.output);
