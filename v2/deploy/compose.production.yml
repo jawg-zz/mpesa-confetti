@@ -61,6 +61,9 @@ services:
         condition: service_healthy
     expose:
       - "80"
+    networks:
+      - default
+      - dokploy-network
     init: true
     restart: unless-stopped
 
@@ -71,3 +74,5 @@ networks:
   default:
     external: true
     name: confetti-v2-prod-net
+  dokploy-network:
+    external: true
