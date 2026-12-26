@@ -16,6 +16,7 @@ import type { WebhookInboxRepository } from './webhooks/repository';
 import { MemoryShadowPaymentRepository } from './payments/shadow.memory.repository';
 import { PostgresShadowPaymentRepository } from './payments/shadow.postgres.repository';
 import { ShadowPaymentsService } from './payments/shadow-payments.service';
+import { ShadowProcessingWorker } from './payments/shadow-processing.worker';
 import type { ShadowPaymentRepository } from './payments/shadow.repository';
 
 const PAYMENT_REPOSITORY = 'PAYMENT_REPOSITORY';
@@ -223,5 +224,5 @@ const repositoryProvider = {
 };
 @Module({
   controllers: [HealthController, PaymentsController, AdminController, LagoWebhookController],
-  providers: [repositoryProvider, webhookInboxRepositoryProvider, shadowPaymentRepositoryProvider, migrationProvider, PaymentEvents, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }, { provide: WebhookInboxService, useFactory: (repo: WebhookInboxRepository) => new WebhookInboxService(repo), inject: [WEBHOOK_INBOX_REPOSITORY] }, { provide: ShadowPaymentsService, useFactory: (inbox: WebhookInboxRepository, shadows: ShadowPaymentRepository) => new ShadowPaymentsService(inbox, shadows), inject: [WEBHOOK_INBOX_REPOSITORY, SHADOW_PAYMENT_REPOSITORY] }],
+  providers: [repositoryProvider, webhookInboxRepositoryProvider, shadowPaymentRepositoryProvider, migrationProvider, PaymentEvents, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }, { provide: WebhookInboxService, useFactory: (repo: WebhookInboxRepository) => new WebhookInboxService(repo), inject: [WEBHOOK_INBOX_REPOSITORY] }, { provide: ShadowPaymentsService, useFactory: (inbox: WebhookInboxRepository, shadows: ShadowPaymentRepository) => new ShadowPaymentsService(inbox, shadows), inject: [WEBHOOK_INBOX_REPOSITORY, SHADOW_PAYMENT_REPOSITORY] }, { provide: ShadowProcessingWorker, useFactory: (shadowPayments: ShadowPaymentsService) => new ShadowProcessingWorker(shadowPayments), inject: [ShadowPaymentsService] }],
 }) export class AppModule {}

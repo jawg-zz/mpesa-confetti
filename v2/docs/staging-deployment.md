@@ -102,9 +102,10 @@ whitespace variations of the same payload, or a fresh unsigned
 `X-Lago-Unique-Key` — returns `200 {"ok":true,"duplicate":true}` and
 stores nothing new. Store failures return 500. Rows start
 unprocessed (`processed_at`, `locked_at`, and `processing_result` are
-null, `attempts` is 0); the admin-triggered shadow processing step
-below claims and processes pending rows. There is no background
-worker yet.
+null, `attempts` is 0); pending rows are claimed and processed either
+by the admin-triggered shadow processing step or by the optional
+background worker described below, both of which call the same
+`processPending(20)` logic.
 
 `GET /api/admin/webhook-inbox` returns inbox stats
 (`{"total": <number>, "pending": <number>}`, where pending counts
@@ -124,7 +125,7 @@ database volume) before sending anything beyond synthetic test
 events to this endpoint. Do not send production Lago webhooks to
 staging.
 
-### Lago shadow payments (admin-triggered, separate table)
+### Lago shadow payments (admin-triggered or background worker, separate table)
 
 Verified inbox events can be projected into a separate shadow table —
 `confetti_v2.shadow_payments` (via `003_shadow_payments.sql`, which
@@ -136,8 +137,10 @@ emitted on the SSE payment feed, and never exposed publicly. They are
 an operator-only reconciliation aid, still not proof of funds
 received.
 
-Processing is explicit and admin-triggered; there is **no background
-polling or worker** in this step. An operator calls:
+Processing is explicit by default: an operator calls the admin
+endpoint below. An optional background worker (separately flagged,
+below) can poll and run the same processing automatically; it does
+not replace the manual admin endpoint, which remains available.
 
 ```http
 POST /api/admin/shadow-payments/process
@@ -156,6 +159,52 @@ environment (`CONFETTI_V2_LAGO_SHADOW_PROCESSING`, Compose default
 `false`); set it to `"true"` in the staging environment to enable
 both shadow endpoints. This flag is separate from `CONFETTI_V2_LAGO_WEBHOOKS`,
 which only enables event ingestion.
+
+#### Optional background shadow worker
+
+`ShadowProcessingWorker` (`apps/api/src/payments/shadow-processing.worker.ts`)
+is an opt-in background poller wired into the API module with the same
+`ShadowPaymentsService` instance (built from the same webhook-inbox and
+shadow-payment repositories) that backs the admin endpoints. There is no
+new public endpoint for it. It starts **only** when both conditions hold:
+
+- `CONFETTI_V2_LAGO_SHADOW_WORKER === "true"`, and
+- `NODE_ENV !== "production"`.
+
+Otherwise bootstrap is a no-op and pending rows are processed only when an
+operator calls the manual admin endpoint. This worker flag is separate
+from `CONFETTI_V2_LAGO_SHADOW_PROCESSING`, which gates the admin shadow
+endpoints; the worker does not change those endpoints' gating. The
+Compose staging recipe passes both worker variables through with safe
+defaults — `CONFETTI_V2_LAGO_SHADOW_WORKER` (default `false`) and
+`CONFETTI_V2_LAGO_SHADOW_POLL_MS` (default `2000`) — so the worker is off
+unless explicitly enabled in the staging environment.
+
+When enabled, the worker runs one tick immediately at bootstrap and then
+ticks on a `setInterval` timer (`unref()`ed, so the timer alone does not
+keep the process alive). The poll interval is read from
+`CONFETTI_V2_LAGO_SHADOW_POLL_MS`, defaults to `2000` ms when unset or
+invalid, and is clamped to `500..60000` ms. Each tick calls
+`ShadowPaymentsService.processPending(20)` — the same processing used by
+`POST /api/admin/shadow-payments/process` — so per-row claiming, mapping,
+retry/`attempts`, and idempotency behavior are identical, and shadow rows
+are still never live payments or SSE events.
+
+Overlap protection: a tick never runs concurrently with another tick. A
+boolean guard plus a tracked in-flight promise mean interval (or direct)
+ticks arriving while a tick is running do not start a second
+`processPending` call; they observe the in-flight tick instead. Errors
+inside a tick are caught and logged and never crash the process, so a
+later tick can retry pending rows subject to the existing attempts logic.
+
+Shutdown: module destroy (`onModuleDestroy`) clears the interval timer
+first, so no new ticks start, and then awaits any in-flight tick before
+completing. The manual admin endpoint remains available throughout:
+`POST /api/admin/shadow-payments/process` (admin bearer,
+`CONFETTI_V2_LAGO_SHADOW_PROCESSING === "true"`, non-production) still
+processes up to 20 pending rows on demand whether the worker is enabled
+or not.
+
 
 Per claimed row, the processor claims pending rows with
 `FOR UPDATE SKIP LOCKED` (a lock older than 1 minute is treated as
@@ -235,7 +284,7 @@ npm test
 npm run smoke
 ```
 
-The smoke runner boots compiled API and web processes on loopback using the explicit in-memory **test adapter**, not PostgreSQL. It checks creation/readback, pending → failed → succeeded, rejection of unauthenticated simulation and terminal regression, and source-level absence of provider clients. It never contacts a payment provider. Its SSE smoke coverage opens the real `GET /api/payments/events` endpoint before the succeeding sandbox transition (the stream has no replay), asserts HTTP 200 with `content-type: text/event-stream`, then reads the named `payment` event for that draft and asserts it contains the draft's payment id and `succeeded` status. Its Lago shadow coverage posts one signed successful invoice event in addition to the earlier inbox events, calls the admin process endpoint and asserts the counts, the drained inbox stats (`pending: 0`), and the single shadow row's `providerReference`/`amountMinor`/`status`/`payerLabel`/`organizationId`/`eventType`, then re-runs processing and asserts zero claimed rows and no duplicate shadow payment. The SSE socket is bounded by an abort timeout and cancelled in a `finally` block, so a missing event fails the smoke run instead of hanging it. PostgreSQL repository behavior is covered at a mocked SQL boundary. To verify real persistence in a deployment, use the isolated Compose staging database and restart the API container after creating a record; no existing or live database should be targeted by tests.
+The smoke runner boots compiled API and web processes on loopback using the explicit in-memory **test adapter**, not PostgreSQL. It checks creation/readback, pending → failed → succeeded, rejection of unauthenticated simulation and terminal regression, and source-level absence of provider clients. It never contacts a payment provider. Its SSE smoke coverage opens the real `GET /api/payments/events` endpoint before the succeeding sandbox transition (the stream has no replay), asserts HTTP 200 with `content-type: text/event-stream`, then reads the named `payment` event for that draft and asserts it contains the draft's payment id and `succeeded` status. Its Lago shadow coverage posts one signed successful invoice event in addition to the earlier inbox events, calls the admin process endpoint and asserts the counts, the drained inbox stats (`pending: 0`), and the single shadow row's `providerReference`/`amountMinor`/`status`/`payerLabel`/`organizationId`/`eventType`, then re-runs processing and asserts zero claimed rows and no duplicate shadow payment. The smoke API explicitly sets `CONFETTI_V2_LAGO_SHADOW_WORKER=false`, so smoke exercises the manual admin endpoint only and never enables the background worker; the worker itself is covered by API unit tests with a mocked `processPending`. The SSE socket is bounded by an abort timeout and cancelled in a `finally` block, so a missing event fails the smoke run instead of hanging it. PostgreSQL repository behavior is covered at a mocked SQL boundary. To verify real persistence in a deployment, use the isolated Compose staging database and restart the API container after creating a record; no existing or live database should be targeted by tests.
 
 ## Stop and data lifecycle
 
@@ -247,4 +296,4 @@ This leaves the named staging database volume in place. Removing it is destructi
 
 ## Staging-only limitations and no cutover
 
-This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider payment verification or live payment processing: the Lago webhook inbox above only verifies signatures and stores events durably, and the admin-triggered step above only projects selected verified events into the separate shadow table. There is no background worker, no polling, and no code path from a Lago webhook to a live payment or payment-status change. There is also no production authentication/session design, TLS/ingress, rate limiting, production secret manager, or operational approval. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use.
+This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider payment verification or live payment processing: the Lago webhook inbox above only verifies signatures and stores events durably, and the admin-triggered step above (or the explicitly enabled background worker) only projects selected verified events into the separate shadow table. The optional background worker above is the only polling path, and it only projects selected verified events into the separate shadow table via the same `processPending(20)` logic; there is no code path from a Lago webhook to a live payment or payment-status change, with or without the worker enabled. There is also no production authentication/session design, TLS/ingress, rate limiting, production secret manager, or operational approval. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use.
