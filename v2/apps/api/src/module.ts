@@ -9,7 +9,7 @@ import { MemoryPaymentRepository } from './payments/memory.repository';
 import { PostgresPaymentRepository } from './payments/postgres.repository';
 import { applyV2Migrations } from './payments/migrations';
 import type { PaymentRepository } from './payments/repository';
-import { deriveLagoUniqueKey, verifyLagoSignature } from './webhooks/lago-signature';
+import { canonicalJsonEqual, deriveLagoUniqueKey, verifyLagoSignature } from './webhooks/lago-signature';
 import { MemoryWebhookInboxRepository } from './webhooks/memory.repository';
 import { PostgresWebhookInboxRepository } from './webhooks/postgres.repository';
 import type { WebhookInboxRepository } from './webhooks/repository';
@@ -107,7 +107,8 @@ function authorizeAdmin(authorization?: string) {
     return this.webhookInbox.stats();
   }
 }
-// Lago headers: X-Lago-Signature, X-Lago-Signature-Algorithm (default jwt), X-Lago-Unique-Key.
+// Lago headers: X-Lago-Signature, X-Lago-Signature-Algorithm (default jwt), X-Lago-Unique-Key
+// (accepted for compatibility but unsigned, so ignored for type/payload/dedupe).
 @Controller('webhooks') class LagoWebhookController {
   constructor(private readonly webhookInbox: WebhookInboxService) {}
   @Post('lago') @HttpCode(200) async lago(
@@ -119,6 +120,10 @@ function authorizeAdmin(authorization?: string) {
     if (process.env.CONFETTI_V2_LAGO_WEBHOOKS !== 'true' || process.env.NODE_ENV === 'production') {
       throw new NotFoundException({ error: 'lago-webhooks-disabled' });
     }
+    // X-Lago-Unique-Key is not signed, so it must not affect the stored
+    // type, payload, or dedupe key. It is accepted (for compatibility)
+    // and deliberately ignored here.
+    void uniqueKeyHeader;
     const rawBody = rawBodyFromRequest(request);
     if (!rawBody) throw new BadRequestException({ error: 'missing-raw-body', message: 'A raw webhook body is required.' });
     const algorithm = String(signatureAlgorithm ?? 'jwt').trim().toLowerCase() || 'jwt';
@@ -130,11 +135,24 @@ function authorizeAdmin(authorization?: string) {
     const event = verifyLagoSignature(signature, publicKey);
     if (event === null) throw new UnauthorizedException({ error: 'invalid-lago-signature', message: 'Invalid Lago webhook signature.' });
     const rawText = Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : String(rawBody);
-    let webhookType: string | null = null;
-    try { webhookType = webhookTypeFrom(JSON.parse(rawText) as unknown); } catch { webhookType = null; }
-    if (!webhookType) webhookType = webhookTypeFrom(event);
-    const uniqueKey = typeof uniqueKeyHeader === 'string' && uniqueKeyHeader.trim() ? uniqueKeyHeader.trim() : deriveLagoUniqueKey(rawText);
-    const payload = event !== null && typeof event === 'object' ? event : { data: event };
+    // Bind the verified JWT event to the raw body: the parsed body must
+    // be deeply equal (order-insensitive canonical JSON equality) to
+    // payload.data decoded from the verified JWT. Malformed JSON and
+    // any mismatch are rejected; only the verified event is stored.
+    let parsedRawBody: unknown;
+    try {
+      parsedRawBody = JSON.parse(rawText) as unknown;
+    } catch {
+      throw new BadRequestException({ error: 'webhook-body-mismatch', message: 'Raw webhook body must be valid JSON matching the signed Lago event.' });
+    }
+    if (!canonicalJsonEqual(parsedRawBody, event)) {
+      throw new BadRequestException({ error: 'webhook-body-mismatch', message: 'Raw webhook body must deeply equal the signed Lago event.' });
+    }
+    // webhook_type and the dedupe key derive solely from the verified
+    // event -- never from the raw body or the unsigned unique-key header.
+    const webhookType = webhookTypeFrom(event);
+    const uniqueKey = deriveLagoUniqueKey(event);
+    const payload = event;
     try {
       const result = await this.webhookInbox.enqueue({ provider: 'lago', uniqueKey, webhookType, payload });
       return result.duplicate ? { ok: true, duplicate: true } : { ok: true };

@@ -77,4 +77,39 @@ describe('Lago JWT signature verification', () => {
     assert.equal(verifyLagoSignature(sign({}), publicKey), null);
     assert.equal(verifyLagoSignature(sign({ data: '' }), publicKey), null);
   });
+
+  it('accepts tokens without optional time claims (missing claims do not invalidate)', () => {
+    assert.deepEqual(verifyLagoSignature(sign({ data: JSON.stringify(event) }), publicKey), event);
+  });
+
+  it('rejects an expired token when exp is present and in the past', () => {
+    const now = Math.floor(Date.now() / 1000);
+    assert.equal(verifyLagoSignature(sign({ data: JSON.stringify(event), exp: now - 3600 }), publicKey), null);
+    assert.equal(verifyLagoSignature(sign({ data: JSON.stringify(event), exp: now - 10 }), publicKey), null);
+  });
+
+  it('accepts a token whose exp is in the future', () => {
+    const now = Math.floor(Date.now() / 1000);
+    assert.deepEqual(verifyLagoSignature(sign({ data: JSON.stringify(event), exp: now + 3600 }), publicKey), event);
+  });
+
+  it('rejects nbf in the future beyond the 60s skew and accepts it within the skew', () => {
+    const now = Math.floor(Date.now() / 1000);
+    assert.equal(verifyLagoSignature(sign({ data: JSON.stringify(event), nbf: now + 3600 }), publicKey), null);
+    assert.deepEqual(verifyLagoSignature(sign({ data: JSON.stringify(event), nbf: now + 30 }), publicKey), event);
+    assert.deepEqual(verifyLagoSignature(sign({ data: JSON.stringify(event), nbf: now - 3600 }), publicKey), event);
+  });
+
+  it('rejects iat in the future beyond the 60s skew and accepts it within the skew', () => {
+    const now = Math.floor(Date.now() / 1000);
+    assert.equal(verifyLagoSignature(sign({ data: JSON.stringify(event), iat: now + 3600 }), publicKey), null);
+    assert.deepEqual(verifyLagoSignature(sign({ data: JSON.stringify(event), iat: now + 30 }), publicKey), event);
+    assert.deepEqual(verifyLagoSignature(sign({ data: JSON.stringify(event), iat: now - 3600 }), publicKey), event);
+  });
+
+  it('accepts a token with valid exp, nbf, and iat together', () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = sign({ data: JSON.stringify(event), exp: now + 3600, nbf: now - 60, iat: now - 60 });
+    assert.deepEqual(verifyLagoSignature(token, publicKey), event);
+  });
 });

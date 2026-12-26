@@ -65,22 +65,40 @@ in `apps/api/src/main.ts`; a missing raw body returns 400) and:
 - `X-Lago-Signature` — the Lago JWT. Verification is RS256 over
   `base64url(header) + "." + base64url(payload)` using Node crypto; the
   `payload.data` claim is a JSON string and is parsed to obtain the
-  decoded event. Missing, malformed, wrong-algorithm, or tampered
-  signatures return 401.
+  decoded (verified) event. Optional JWT time claim checks are
+  applied only when the corresponding claim is present, and only
+  after the signature has verified: an `exp` in the past, an `nbf`
+  in the future (60s skew), or an `iat` in the future (60s skew)
+  returns 401; missing time claims do not by themselves invalidate
+  an otherwise valid token. Missing, malformed, wrong-algorithm, or
+  tampered signatures return 401.
 - `X-Lago-Signature-Algorithm` — defaults to `jwt` when absent; any
-  other value is rejected with 401.
-- `X-Lago-Unique-Key` — optional idempotency key. When it is absent,
-  a sha256-based unique key is derived from the raw body.
+  other (non-jwt) value is rejected with 401.
+- `X-Lago-Unique-Key` — accepted for compatibility, but it is **not
+  trusted for dedupe**: the header is not signed, so it must not (and
+  does not) affect the stored type, payload, or unique key. A fresh
+  `X-Lago-Unique-Key` on a redelivery does not create a second row.
 
-A verified event is stored once with provider `lago` (the decoded
-event is the stored `payload`; `webhook_type` is taken from the
-envelope or event when present). The first delivery returns
-`200 {"ok":true}`; a redelivery with the same `(provider, unique_key)`
-returns `200 {"ok":true,"duplicate":true}` and stores nothing new.
-Store failures return 500. Rows start unprocessed (`processed_at`
-and `locked_at` are null); a later, separately reviewed processing
-step would claim and process pending rows — that step does not exist
-yet.
+Body-equality verification: the raw request body is parsed as JSON
+and must be deeply equal (order-insensitive canonical JSON equality)
+to the object decoded from the verified JWT `payload.data`. Malformed
+JSON is rejected with 400, and any mismatch is rejected with
+`400 {"error":"webhook-body-mismatch"}`. Only the verified JWT event
+is stored — never the raw body as a substitute for it.
+
+Canonical-payload dedupe: `webhook_type` is derived solely from the
+verified event (never from the raw body or headers), and the dedupe
+unique key is derived solely from a canonical stable JSON
+serialization of the verified event (object keys sorted recursively;
+arrays keep their order), hashed with sha256. The first delivery
+returns `200 {"ok":true}`; a redelivery with the same
+`(provider, unique_key)` — including one carrying key-order or
+whitespace variations of the same payload, or a fresh unsigned
+`X-Lago-Unique-Key` — returns `200 {"ok":true,"duplicate":true}` and
+stores nothing new. Store failures return 500. Rows start
+unprocessed (`processed_at` and `locked_at` are null); a later,
+separately reviewed processing step would claim and process pending
+rows — that step does not exist yet.
 
 `GET /api/admin/webhook-inbox` returns inbox stats
 (`{"total": <number>, "pending": <number>}`, where pending counts

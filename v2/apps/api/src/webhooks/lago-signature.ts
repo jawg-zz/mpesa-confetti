@@ -1,7 +1,8 @@
 import { createPublicKey, createVerify, type KeyObject } from 'node:crypto';
-import { deriveUniqueKey } from './repository';
+import { canonicalJsonEqual, canonicalStringify, deriveUniqueKey } from './repository';
 
 export const deriveLagoUniqueKey = deriveUniqueKey;
+export { canonicalJsonEqual, canonicalStringify };
 
 type PublicKeyInput = string | Buffer | KeyObject;
 
@@ -36,6 +37,34 @@ function isBase64UrlSegment(segment: string): boolean {
   return /^[A-Za-z0-9_-]+={0,2}$/.test(segment);
 }
 
+const JWT_TIME_CLAIM_SKEW_SECONDS = 60;
+
+/**
+ * Returns the numeric value of a present time claim, `undefined` when
+ * the claim is absent, and `null` when it is present but not a finite
+ * number (or numeric string).
+ */
+function numericTimeClaim(value: unknown): number | null | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) return Number(value);
+  return null;
+}
+
+function hasValidJwtTimeClaims(payload: Record<string, unknown>): boolean {
+  const nowSeconds = Date.now() / 1000;
+  const exp = numericTimeClaim(payload.exp);
+  if (exp === null) return false;
+  if (exp !== undefined && nowSeconds >= exp) return false;
+  const nbf = numericTimeClaim(payload.nbf);
+  if (nbf === null) return false;
+  if (nbf !== undefined && nbf > nowSeconds + JWT_TIME_CLAIM_SKEW_SECONDS) return false;
+  const iat = numericTimeClaim(payload.iat);
+  if (iat === null) return false;
+  if (iat !== undefined && iat > nowSeconds + JWT_TIME_CLAIM_SKEW_SECONDS) return false;
+  return true;
+}
+
 function parseJwtHeader(segment: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(Buffer.from(segment, 'base64url').toString('utf8'));
@@ -57,6 +86,12 @@ function parseJwtHeader(segment: string): Record<string, unknown> | null {
  * a JSON string (or the data object itself when it is already an
  * object). Returns null for any missing, malformed, wrong-alg, or
  * tampered signature.
+ *
+ * Optional JWT time claims are checked only when present (after the
+ * signature has verified, so the claims are trustworthy): an `exp`
+ * in the past, an `nbf` more than 60s in the future, or an `iat`
+ * more than 60s in the future returns null. Missing time claims do
+ * not by themselves invalidate an otherwise valid token.
  */
 export function verifyLagoSignature(signature: unknown, publicKey: unknown): Record<string, unknown> | null {
   if (typeof signature !== 'string') return null;
@@ -92,6 +127,7 @@ export function verifyLagoSignature(signature: unknown, publicKey: unknown): Rec
     return null;
   }
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  if (!hasValidJwtTimeClaims(payload as Record<string, unknown>)) return null;
 
   const data = (payload as Record<string, unknown>).data;
   if (typeof data === 'string') {

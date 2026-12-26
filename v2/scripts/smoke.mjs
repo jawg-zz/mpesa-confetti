@@ -172,31 +172,71 @@ try {
   assert.equal(allowed.status, 200, 'configured local fixture bearer should authorize admin route');
   assert.deepEqual(await allowed.json(), { status: 'ok', service: 'confetti-v2-api' });
 
-  // Lago webhook inbox: a signed event is stored once, an identical
-  // redelivery is reported as a duplicate, a bad signature is 401, a
-  // missing raw body is 400, and stats sit behind the admin bearer.
-  // This milestone stores the event only; it creates no payment.
+  // Lago webhook inbox: the raw body must deeply equal (canonical
+  // JSON equality) the event decoded from the verified JWT
+  // (payload.data); only that verified event is stored. Dedupe uses a
+  // canonical-payload key derived solely from the verified event, so
+  // the unsigned X-Lago-Unique-Key header cannot create a second row.
+  // A bad signature is 401, a non-jwt algorithm header is 401, a body
+  // mismatch / malformed JSON is 400, a missing raw body is 400, and
+  // stats sit behind the admin bearer. This stores events only; it
+  // creates no payment.
   const lagoEvent = { lago_id: 'smoke-invoice-1', invoice: { number: 'INV-SMOKE-1', total_amount_cents: 500 } };
-  const lagoBody = JSON.stringify({ webhookType: 'invoice.created', data: JSON.stringify(lagoEvent) });
-  const lagoPost = (signature, body, uniqueKey) => {
-    const headers = { 'content-type': 'application/json', 'x-lago-signature': signature, 'x-lago-signature-algorithm': 'jwt' };
+  const lagoBody = JSON.stringify(lagoEvent);
+  const lagoPost = (signature, body, uniqueKey, algorithm = 'jwt') => {
+    const headers = { 'content-type': 'application/json', 'x-lago-signature': signature, 'x-lago-signature-algorithm': algorithm };
     if (uniqueKey) headers['x-lago-unique-key'] = uniqueKey;
     return fetch(`${apiBase}/webhooks/lago`, { method: 'POST', headers, body });
   };
+  // Valid signed body match: the body is exactly the signed event.
   const validLagoResponse = await lagoPost(lagoToken(lagoEvent), lagoBody, 'smoke-lago-event-1');
-  assert.equal(validLagoResponse.status, 200, 'signed Lago webhook should be accepted');
+  assert.equal(validLagoResponse.status, 200, 'signed Lago webhook whose body matches the signed event should be accepted');
   assert.deepEqual(await validLagoResponse.json(), { ok: true });
-  const duplicateLagoResponse = await lagoPost(lagoToken(lagoEvent), lagoBody, 'smoke-lago-event-1');
+  // Same signed event with a fresh X-Lago-Unique-Key still returns a
+  // duplicate via the canonical payload: the header is unsigned and
+  // is ignored for dedupe.
+  const duplicateLagoResponse = await lagoPost(lagoToken(lagoEvent), lagoBody, 'smoke-lago-event-1-fresh-key');
   assert.equal(duplicateLagoResponse.status, 200, 'redelivered Lago webhook should still return 200');
-  assert.deepEqual(await duplicateLagoResponse.json(), { ok: true, duplicate: true }, 'redelivery with the same unique key is a duplicate');
+  assert.deepEqual(await duplicateLagoResponse.json(), { ok: true, duplicate: true }, 'redelivery with a fresh X-Lago-Unique-Key is still a duplicate via the canonical payload');
   const derivedEvent = { lago_id: 'smoke-invoice-2', invoice: { number: 'INV-SMOKE-2', total_amount_cents: 700 } };
-  const derivedBody = JSON.stringify({ webhookType: 'invoice.created', data: JSON.stringify(derivedEvent) });
+  const derivedBody = JSON.stringify(derivedEvent);
   const derivedFirstResponse = await lagoPost(lagoToken(derivedEvent), derivedBody);
   assert.equal(derivedFirstResponse.status, 200, 'signed Lago webhook without a unique key should be accepted');
   assert.deepEqual(await derivedFirstResponse.json(), { ok: true });
   const derivedDuplicateResponse = await lagoPost(lagoToken(derivedEvent), derivedBody);
   assert.equal(derivedDuplicateResponse.status, 200);
-  assert.deepEqual(await derivedDuplicateResponse.json(), { ok: true, duplicate: true }, 'sha256-derived unique key dedupes a redelivery without X-Lago-Unique-Key');
+  assert.deepEqual(await derivedDuplicateResponse.json(), { ok: true, duplicate: true }, 'sha256-derived canonical unique key dedupes a redelivery without X-Lago-Unique-Key');
+  // JSON whitespace variant of the same body is accepted: the parsed
+  // body still deeply equals the signed event.
+  const whitespaceEvent = { lago_id: 'smoke-invoice-3', invoice: { number: 'INV-SMOKE-3', total_amount_cents: 800 } };
+  const whitespaceBody = '{\n  "lago_id": "smoke-invoice-3",\n  "invoice": {\n    "number": "INV-SMOKE-3",\n    "total_amount_cents": 800\n  }\n}';
+  const whitespaceResponse = await lagoPost(lagoToken(whitespaceEvent), whitespaceBody);
+  assert.equal(whitespaceResponse.status, 200, 'JSON whitespace variant of the same body should be accepted');
+  assert.deepEqual(await whitespaceResponse.json(), { ok: true });
+  // Key-order variations of the same payload dedupe: a differently
+  // ordered signed event and body for the same logical event is a
+  // duplicate via the canonical payload key.
+  const keyOrderEvent = { lago_id: 'smoke-invoice-4', invoice: { number: 'INV-SMOKE-4', total_amount_cents: 900 } };
+  const keyOrderFirstResponse = await lagoPost(lagoToken(keyOrderEvent), JSON.stringify(keyOrderEvent));
+  assert.equal(keyOrderFirstResponse.status, 200, 'first key-order delivery should be accepted');
+  assert.deepEqual(await keyOrderFirstResponse.json(), { ok: true });
+  const keyOrderReorderedEvent = { invoice: { total_amount_cents: 900, number: 'INV-SMOKE-4' }, lago_id: 'smoke-invoice-4' };
+  const keyOrderDuplicateResponse = await lagoPost(lagoToken(keyOrderReorderedEvent), JSON.stringify(keyOrderReorderedEvent), 'smoke-lago-key-order-fresh');
+  assert.equal(keyOrderDuplicateResponse.status, 200, 'key-order variation of the same payload should be accepted as a duplicate');
+  assert.deepEqual(await keyOrderDuplicateResponse.json(), { ok: true, duplicate: true }, 'key-order variations of the same payload dedupe via the canonical payload');
+  // Body mismatch returns 400 {error:"webhook-body-mismatch"}: the
+  // signed event and the raw body are different objects.
+  const mismatchEvent = { lago_id: 'smoke-invoice-5', invoice: { number: 'INV-SMOKE-5', total_amount_cents: 1000 } };
+  const mismatchBody = JSON.stringify({ lago_id: 'smoke-invoice-5', invoice: { number: 'INV-FORGED', total_amount_cents: 1000 } });
+  const mismatchResponse = await lagoPost(lagoToken(mismatchEvent), mismatchBody);
+  assert.equal(mismatchResponse.status, 400, 'Lago webhook whose body does not match the signed event must be rejected with 400');
+  assert.equal((await mismatchResponse.json()).error, 'webhook-body-mismatch', 'body mismatch returns {error:"webhook-body-mismatch"}');
+  const malformedResponse = await lagoPost(lagoToken(lagoEvent), 'not-json{');
+  assert.equal(malformedResponse.status, 400, 'Lago webhook with malformed JSON body must be rejected with 400');
+  // Non-jwt algorithm header returns 401, even with an otherwise
+  // valid JWT signature and matching body.
+  const nonJwtResponse = await lagoPost(lagoToken(lagoEvent), lagoBody, 'smoke-lago-nonjwt', 'HS256');
+  assert.equal(nonJwtResponse.status, 401, 'Lago webhook with a non-jwt algorithm header must be rejected');
   const invalidLagoResponse = await lagoPost(lagoToken(lagoEvent, otherLagoKeys.privateKey), lagoBody, 'smoke-lago-invalid');
   assert.equal(invalidLagoResponse.status, 401, 'Lago webhook signed with the wrong key must be rejected');
   const missingRawResponse = await fetch(`${apiBase}/webhooks/lago`, {
@@ -208,7 +248,7 @@ try {
   assert.equal(deniedInbox.status, 401, 'webhook inbox stats must deny a missing bearer');
   const inboxStatsResponse = await fetch(`${apiBase}/admin/webhook-inbox`, { headers: { authorization: `Bearer ${token}` } });
   assert.equal(inboxStatsResponse.status, 200, 'configured local fixture bearer should authorize webhook inbox stats');
-  assert.deepEqual(await inboxStatsResponse.json(), { total: 2, pending: 2 }, 'two distinct Lago events are stored once each and remain pending');
+  assert.deepEqual(await inboxStatsResponse.json(), { total: 4, pending: 4 }, 'four distinct Lago events are stored once each and remain pending; duplicates and rejected deliveries store nothing');
 
   const htmlResponse = await waitFor(webBase, web);
   const html = await htmlResponse.text();
@@ -224,7 +264,7 @@ try {
   const apiSource = await readFile(path.join(root, 'apps/api/src/module.ts'), 'utf8');
   assert.doesNotMatch(apiSource, /fetch\s*\(|axios|mpesa\.com|paystack|lago\.io/i, 'API has no payment-provider network client/integration');
   assert.match(apiSource, /CONFETTI_V2_SANDBOX_SIMULATOR/, 'simulator is explicit opt-in only');
-  console.log('Smoke check passed: API boot, explicit memory test adapter, durable repository contract, pending→failed→succeeded sandbox lifecycle, real SSE payment-events endpoint (HTTP 200, text/event-stream, succeeded payment event), auth boundaries, signature-verified Lago webhook inbox (200, duplicate handling via unique key and sha256 derivation, 401 invalid signature, 400 missing raw body, admin stats), no provider network integration, and built frontend.');
+  console.log('Smoke check passed: API boot, explicit memory test adapter, durable repository contract, pending→failed→succeeded sandbox lifecycle, real SSE payment-events endpoint (HTTP 200, text/event-stream, succeeded payment event), auth boundaries, signature-verified Lago webhook inbox (200 valid signed body match, duplicate via canonical payload with fresh X-Lago-Unique-Key ignored, key-order dedupe, whitespace-variant acceptance, 400 webhook-body-mismatch and malformed JSON, 401 invalid signature and non-jwt algorithm header, 400 missing raw body, admin stats), no provider network integration, and built frontend.');
 } catch (error) {
   console.error(error);
   if (api?.output) console.error('API output:\n' + api.output);
