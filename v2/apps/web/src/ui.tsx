@@ -112,6 +112,11 @@ export function AccessGate() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ token }),
       });
+      if (response.status === 429) {
+        setError('Too many attempts. Try again shortly.');
+        setBusy(false);
+        return;
+      }
       if (!response.ok) throw new Error();
       // Reload so the new cookie and a fresh EventSource start clean.
       window.location.reload();

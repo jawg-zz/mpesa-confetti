@@ -1,9 +1,10 @@
-import { Module, Controller, Delete, Get, Injectable, Patch, Post, Body, Headers, Param, Req, Res, Sse, HttpCode, UnauthorizedException, BadRequestException, NotFoundException, ConflictException, InternalServerErrorException, ServiceUnavailableException, OnModuleDestroy, UseGuards } from '@nestjs/common';
+import { Module, Controller, Delete, Get, Injectable, Patch, Post, Body, Headers, Param, Req, Res, Sse, HttpCode, UnauthorizedException, BadRequestException, NotFoundException, ConflictException, InternalServerErrorException, ServiceUnavailableException, HttpException, OnModuleDestroy, UseGuards } from '@nestjs/common';
 import type { MessageEvent } from '@nestjs/common';
 import type { Observable } from 'rxjs';
 import { Pool } from 'pg';
 import { validateCreatePayment, type CreatePaymentRequest, type PaymentStatus } from '@confetti/contracts';
 import { hasValidBearer } from './auth/bearer';
+import { AccessAttemptLimiter, accessClientKey, type AccessAttemptRequestLike } from './auth/access-attempt-limiter';
 import { ReadAccessGuard, buildClearedReadAccessCookie, buildReadAccessCookie, getReadToken, matchesReadToken, type AccessResponseLike } from './auth/read-access.guard';
 import { PaymentEvents } from './payments/events';
 import { MemoryPaymentRepository } from './payments/memory.repository';
@@ -82,10 +83,16 @@ function authorizeAdmin(authorization?: string) {
   if (!hasValidBearer(authorization, process.env.CONFETTI_V2_ADMIN_TOKEN)) throw new UnauthorizedException({ error: 'unauthorized', message: 'A configured v2 admin bearer token is required.' });
 }
 
-@Controller('access') class AccessController {
-  @Post() @HttpCode(200) access(@Body() body: unknown, @Res({ passthrough: true }) response: AccessResponseLike) {
+@Controller('access') export class AccessController {
+  constructor(private readonly accessAttemptLimiter: AccessAttemptLimiter) {}
+  @Post() @HttpCode(200) access(@Body() body: unknown, @Req() request: AccessAttemptRequestLike, @Res({ passthrough: true }) response: AccessResponseLike) {
     const expected = getReadToken();
     if (!expected) return { required: false, unlocked: true };
+    const attempt = this.accessAttemptLimiter.tryAcquire(accessClientKey(request));
+    if (!attempt.allowed) {
+      response.setHeader('Retry-After', String(attempt.retryAfterSeconds));
+      throw new HttpException({ error: 'access-rate-limited', message: 'Too many access attempts. Try again later.' }, 429);
+    }
     if (!body || typeof body !== 'object' || Array.isArray(body) || typeof (body as { token?: unknown }).token !== 'string') {
       throw new BadRequestException({ error: 'invalid-access-request' });
     }
@@ -300,5 +307,5 @@ const repositoryProvider = {
 };
 @Module({
   controllers: [HealthController, AccessController, PaymentsController, AdminController, LagoWebhookController],
-  providers: [repositoryProvider, webhookInboxRepositoryProvider, shadowPaymentRepositoryProvider, migrationProvider, PaymentEvents, ReadAccessGuard, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }, { provide: WebhookInboxService, useFactory: (repo: WebhookInboxRepository) => new WebhookInboxService(repo), inject: [WEBHOOK_INBOX_REPOSITORY] }, { provide: ShadowPaymentsService, useFactory: (inbox: WebhookInboxRepository, shadows: ShadowPaymentRepository) => new ShadowPaymentsService(inbox, shadows), inject: [WEBHOOK_INBOX_REPOSITORY, SHADOW_PAYMENT_REPOSITORY] }, { provide: ShadowPromotionService, useFactory: (shadows: ShadowPaymentRepository, payments: PaymentRepository) => new ShadowPromotionService(shadows, payments), inject: [SHADOW_PAYMENT_REPOSITORY, PAYMENT_REPOSITORY] }, { provide: ShadowProcessingWorker, useFactory: (shadowPayments: ShadowPaymentsService) => new ShadowProcessingWorker(shadowPayments), inject: [ShadowPaymentsService] }],
+  providers: [{ provide: AccessAttemptLimiter, useFactory: () => new AccessAttemptLimiter() }, repositoryProvider, webhookInboxRepositoryProvider, shadowPaymentRepositoryProvider, migrationProvider, PaymentEvents, ReadAccessGuard, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }, { provide: WebhookInboxService, useFactory: (repo: WebhookInboxRepository) => new WebhookInboxService(repo), inject: [WEBHOOK_INBOX_REPOSITORY] }, { provide: ShadowPaymentsService, useFactory: (inbox: WebhookInboxRepository, shadows: ShadowPaymentRepository) => new ShadowPaymentsService(inbox, shadows), inject: [WEBHOOK_INBOX_REPOSITORY, SHADOW_PAYMENT_REPOSITORY] }, { provide: ShadowPromotionService, useFactory: (shadows: ShadowPaymentRepository, payments: PaymentRepository) => new ShadowPromotionService(shadows, payments), inject: [SHADOW_PAYMENT_REPOSITORY, PAYMENT_REPOSITORY] }, { provide: ShadowProcessingWorker, useFactory: (shadowPayments: ShadowPaymentsService) => new ShadowProcessingWorker(shadowPayments), inject: [ShadowPaymentsService] }],
 }) export class AppModule {}

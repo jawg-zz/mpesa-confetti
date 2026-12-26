@@ -19,6 +19,38 @@ export function getReadToken(value: string | undefined = process.env.CONFETTI_V2
   return value.trim();
 }
 
+export const MIN_READ_TOKEN_LENGTH = 24;
+
+/**
+ * Startup validation for the optional shared read token.
+ * Unset/empty (after trimming) remains allowed and means open access.
+ * A set token must be at least 24 characters after trimming and must
+ * differ from the admin token; otherwise this throws so startup fails
+ * closed instead of silently exposing the gate with a weak token.
+ */
+export function validateReadTokenConfig(
+  readToken: string | undefined = process.env.CONFETTI_V2_READ_TOKEN,
+  adminToken: string | undefined = process.env.CONFETTI_V2_ADMIN_TOKEN,
+): void {
+  const trimmed = readToken?.trim() ?? '';
+  if (!trimmed) return;
+  if (trimmed.length < MIN_READ_TOKEN_LENGTH) {
+    throw new Error(`CONFETTI_V2_READ_TOKEN must be at least ${MIN_READ_TOKEN_LENGTH} characters after trimming when set.`);
+  }
+  const admin = adminToken?.trim() ?? '';
+  if (admin && trimmed === admin) {
+    throw new Error('CONFETTI_V2_READ_TOKEN must differ from CONFETTI_V2_ADMIN_TOKEN; use independent random values for each.');
+  }
+}
+
+/** Alias emphasizing that invalid configuration must abort startup. */
+export function assertValidReadTokenConfig(
+  readToken: string | undefined = process.env.CONFETTI_V2_READ_TOKEN,
+  adminToken: string | undefined = process.env.CONFETTI_V2_ADMIN_TOKEN,
+): void {
+  validateReadTokenConfig(readToken, adminToken);
+}
+
 /** Timing-safe exact match (hashing first keeps lengths equal for timingSafeEqual). */
 export function matchesReadToken(candidate: string | undefined | null, expected: string): boolean {
   if (!candidate) return false;

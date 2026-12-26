@@ -1,8 +1,11 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './module';
+import { validateReadTokenConfig } from './auth/read-access.guard';
 
 async function bootstrap() {
+  // Fail startup on a weak/shared read token; unset remains open access.
+  validateReadTokenConfig();
   if (process.env.NODE_ENV === 'production') throw new Error('Confetti v2 foundation is development-only; production startup is intentionally disabled.');
   const app = await NestFactory.create(AppModule, { logger: ['error', 'warn', 'log'], rawBody: true });
   app.setGlobalPrefix('api');

@@ -513,6 +513,16 @@ passes the variables through (`CONFETTI_V2_READ_TOKEN` default empty,
 `CONFETTI_V2_SSE_MAX_CLIENTS` default `64`), so set a long random
 `CONFETTI_V2_READ_TOKEN` in the environment to turn the gate on.
 
+Token requirements (enforced at startup): leaving
+`CONFETTI_V2_READ_TOKEN` unset or empty keeps the gate off (open
+access). When it is set to a non-empty value, it must be at least
+24 characters after trimming and must differ from
+`CONFETTI_V2_ADMIN_TOKEN` — use independent random values for each
+(for example `openssl rand -hex 32` for each, generated separately).
+An invalid read token (too short, or equal to the admin token) makes
+startup fail with an error naming `CONFETTI_V2_READ_TOKEN` before the
+API listens; it does not silently fall back to open access.
+
 When a read token is configured, `ReadAccessGuard` protects **only**
 `PaymentsController` — every `GET`/`POST` payments route, including
 `GET /api/payments/events` (SSE) and, in addition to its admin bearer,
@@ -533,14 +543,43 @@ access endpoints below, `/api/admin/*` (those keep their separate
 token is therefore not an admin credential and must not be treated
 as a substitute for either of those separate checks.
 
+Access-attempt rate limiting:
+
+- When a read token is configured, `POST /api/access` is rate limited
+  in memory per client key: at most 10 attempts in a sliding
+  5-minute window. The client key is the first `X-Forwarded-For`
+  value when present, falling back to `request.ip` and then the
+  socket remote address. When no read token is configured the limiter
+  is skipped entirely (open access, unchanged).
+- Once a client exceeds the window, further `POST /api/access`
+  attempts return `429 {"error":"access-rate-limited","message":"Too many access attempts. Try again later."}`
+  with a `Retry-After` header (seconds until the oldest attempt in
+  the window expires). Blocked attempts are not recorded, so they do
+  not extend the window. `DELETE /api/access` is not rate limited.
+- The frontend `AccessGate` shows `Too many attempts. Try again
+  shortly.` for a 429 response, distinct from the `Invalid access code`
+  message shown for an invalid (401) code.
+- Per-process limitation: the counters live in API process memory, so
+  they reset on restart and are not shared between replicas (each
+  replica effectively allows its own 10 attempts per 5 minutes). A
+  multi-replica production deployment must therefore put rate
+  limiting at the edge or in a shared store (for example the ingress /
+  reverse proxy, or Redis) in front of all replicas, and must only
+  honour `X-Forwarded-For` from a trusted proxy that sets or strips
+  it — clients can otherwise spoof the header to evade limits. This
+  in-process limiter is a guessing brake for the single-process
+  staging stack, not a distributed production control.
+
 Unlocking / cookie session behaviour:
 
 - `POST /api/access` accepts JSON `{"token":"<access code>"}`. If no
   read token is configured it returns
   `{"required":false,"unlocked":true}`. If the token is valid it sets
   the `confetti_read` cookie and returns
-  `{"required":true,"unlocked":true}`; an invalid token returns `401`
-  and a missing/malformed body or non-string `token` returns `400`.
+  `{"required":true,"unlocked":true}`; an invalid token returns `401`,
+  a missing/malformed body or non-string `token` returns `400`, and a
+  client that exceeds the access-attempt rate limit (see above)
+  returns `429` instead of reaching the token check.
 - `DELETE /api/access` clears the cookie (`Max-Age=0`) and returns
   `{"unlocked":false}`.
 - The cookie value is the URL-encoded token with `HttpOnly`,
@@ -560,8 +599,10 @@ Frontend gate: when `GET /api/payments` returns HTTP 401, the
 payments hook (`usePayments`) sets a distinct `locked` state instead
 of the generic offline error, and both Dashboard and Counter show
 the centered `AccessGate` card (access-code password input, submit
-button, loading and `Invalid access code` error states). Submitting
-POSTs `/api/access`; on success the page reloads so the new cookie
+button, loading, `Invalid access code` (401), and
+`Too many attempts. Try again shortly.` (429 rate-limited) error
+states). Submitting POSTs `/api/access`; on success the page reloads
+so the new cookie
 and a fresh `EventSource` start cleanly. When no read token is
 configured the API never returns that 401, so the gate is never
 shown.
@@ -603,4 +644,4 @@ This leaves the named staging database volume in place. Removing it is destructi
 
 ## Staging-only limitations and no cutover
 
-This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider payment verification or live payment processing: the Lago webhook inbox above only verifies signatures and stores events durably, and the admin-triggered step above (or the explicitly enabled background worker) only projects selected verified events into the separate shadow table. The optional background worker above is the only polling path, and it only projects selected verified events into the separate shadow table via the same `processPending(20)` logic; neither processing nor the worker creates a live payment. The only shadow-to-live path is the explicit, separately flag-gated admin promotion endpoint above (`CONFETTI_V2_LAGO_PROMOTION`, default off, non-production only), which copies a validated shadow row into the live payments table with `is_simulated=false` and emits no SSE event; it still does not verify funds with any provider. There is also no production authentication/session design, TLS/ingress, rate limiting, production secret manager, or operational approval. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use.
+This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider payment verification or live payment processing: the Lago webhook inbox above only verifies signatures and stores events durably, and the admin-triggered step above (or the explicitly enabled background worker) only projects selected verified events into the separate shadow table. The optional background worker above is the only polling path, and it only projects selected verified events into the separate shadow table via the same `processPending(20)` logic; neither processing nor the worker creates a live payment. The only shadow-to-live path is the explicit, separately flag-gated admin promotion endpoint above (`CONFETTI_V2_LAGO_PROMOTION`, default off, non-production only), which copies a validated shadow row into the live payments table with `is_simulated=false` and emits no SSE event; it still does not verify funds with any provider. There is also no production authentication/session design, TLS/ingress, shared or edge rate limiting (only the per-process `/api/access` limiter above), production secret manager, or operational approval. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use.
