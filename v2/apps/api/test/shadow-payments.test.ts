@@ -200,11 +200,13 @@ describe('shadow payments service (memory processor)', () => {
     assert.equal(rows[0].organizationId, 'org-1');
     assert.equal(rows[0].eventType, 'invoice.payment_succeeded');
     assert.equal(rows[0].sourceWebhookId, 1);
+    assert.equal(rows[0].promotedAt, null, 'a freshly stored shadow row is not promoted');
+    assert.equal(rows[0].promotedPaymentId, null, 'a freshly stored shadow row has no promoted payment');
     assert.match(rows[0].id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
     assert.ok(!Number.isNaN(Date.parse(rows[0].createdAt)));
     assert.deepEqual(
       Object.keys(rows[0]).sort(),
-      ['amountMinor', 'createdAt', 'currency', 'eventType', 'id', 'method', 'organizationId', 'payerLabel', 'provider', 'providerReference', 'sourceWebhookId', 'status'],
+      ['amountMinor', 'createdAt', 'currency', 'eventType', 'id', 'method', 'organizationId', 'payerLabel', 'promotedAt', 'promotedPaymentId', 'provider', 'providerReference', 'sourceWebhookId', 'status'],
       'listed shadow rows expose allowlisted safe fields only',
     );
   });
@@ -416,7 +418,7 @@ describe('shadow repositories and inbox claiming (PostgreSQL parameterization)',
               id: '11111111-1111-4111-8111-111111111111', provider: 'lago', provider_reference: 'inv-1',
               status: 'succeeded', method: null, amount_minor: '2500', currency: 'KES',
               payer_label: 'Alice Payer', organization_id: 'org-1', event_type: 'invoice.payment_succeeded',
-              source_webhook_id: '7', created_at: new Date().toISOString(), payload: 'must-not-leak',
+              source_webhook_id: '7', created_at: new Date().toISOString(), promoted_at: null, promoted_payment_id: null, payload: 'must-not-leak',
             }],
             rowCount: 1,
           };
@@ -443,6 +445,9 @@ describe('shadow repositories and inbox claiming (PostgreSQL parameterization)',
     assert.equal(rows[0].providerReference, 'inv-1');
     assert.equal(rows[0].amountMinor, 2500);
     assert.equal(rows[0].sourceWebhookId, 7);
+    assert.equal(rows[0].promotedAt, null);
+    assert.equal(rows[0].promotedPaymentId, null);
+    assert.match(calls.at(-1)?.sql ?? '', /promoted_at, promoted_payment_id/, 'list SELECT includes the promotion columns');
     assert.ok(!('payload' in rows[0]), 'list exposes allowlisted fields only');
     assert.match(calls.at(-1)?.sql ?? '', /ORDER BY created_at DESC/);
     assert.deepEqual(calls.at(-1)?.values, [20]);
@@ -535,5 +540,97 @@ describe('shadow payments migration 003', () => {
     assert.match(sql, /ALTER TABLE confetti_v2\.webhook_inbox ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0/);
     assert.match(sql, /ALTER TABLE confetti_v2\.webhook_inbox ADD COLUMN IF NOT EXISTS last_error text/);
     assert.match(sql, /ALTER TABLE confetti_v2\.webhook_inbox ADD COLUMN IF NOT EXISTS processing_result text/);
+  });
+});
+
+describe('shadow promotion fields', () => {
+  it('memory repository get() and markPromoted() round-trip the promoted fields', async () => {
+    const shadows = new MemoryShadowPaymentRepository();
+    const inserted = await shadows.insert(candidateForPromotion());
+    const insertedId = inserted.id;
+    assert.ok(insertedId);
+    const before = await shadows.get(insertedId);
+    assert.equal(before?.id, inserted.id);
+    assert.equal(before?.providerReference, 'inv-promote-1');
+    assert.equal(before?.promotedAt, null);
+    assert.equal(before?.promotedPaymentId, null);
+    assert.equal(await shadows.get('missing-id'), null);
+
+    const paymentId = '44444444-4444-4444-8444-444444444444';
+    const marked = await shadows.markPromoted(insertedId, paymentId);
+    assert.equal(marked?.promotedPaymentId, paymentId);
+    assert.ok(marked?.promotedAt && !Number.isNaN(Date.parse(marked.promotedAt)), 'markPromoted stamps promotedAt');
+    const after = await shadows.get(insertedId);
+    assert.equal(after?.promotedPaymentId, paymentId);
+    assert.equal(after?.promotedAt, marked?.promotedAt);
+    assert.equal((await shadows.list(20))[0].promotedPaymentId, paymentId, 'listed rows expose the promotion link');
+    assert.equal(await shadows.markPromoted('missing-id', paymentId), null);
+  });
+
+  it('PostgreSQL get() and markPromoted() use parameterized SQL and map promoted fields', async () => {
+    const calls: Array<{ sql: string; values?: unknown[] }> = [];
+    const baseRow = {
+      id: '55555555-5555-4555-8555-555555555555', provider: 'lago', provider_reference: 'inv-promote-2',
+      status: 'succeeded', method: 'mpesa', amount_minor: '3000', currency: 'KES',
+      payer_label: 'Alice Payer', organization_id: 'org-1', event_type: 'invoice.payment_succeeded',
+      source_webhook_id: '7', created_at: new Date().toISOString(), promoted_at: null, promoted_payment_id: null,
+    };
+    const fakePool = {
+      query: async (sql: string, values?: unknown[]) => {
+        calls.push({ sql, values });
+        if (sql.includes('UPDATE confetti_v2.shadow_payments')) {
+          return { rows: [{ ...baseRow, promoted_at: new Date().toISOString(), promoted_payment_id: values?.[1] }], rowCount: 1 };
+        }
+        if (sql.includes('FROM confetti_v2.shadow_payments')) return { rows: [baseRow], rowCount: 1 };
+        return { rows: [], rowCount: 0 };
+      },
+    } as never;
+    const repository = new PostgresShadowPaymentRepository(fakePool);
+
+    const fetched = await repository.get(baseRow.id);
+    assert.equal(fetched?.providerReference, 'inv-promote-2');
+    assert.equal(fetched?.promotedAt, null);
+    assert.equal(fetched?.promotedPaymentId, null);
+    const getCall = calls.at(-1);
+    assert.match(getCall?.sql ?? '', /WHERE id = \$1/);
+    assert.deepEqual(getCall?.values, [baseRow.id]);
+    assert.match(getCall?.sql ?? '', /promoted_at, promoted_payment_id/);
+    assert.ok(!(getCall?.sql ?? '').includes(baseRow.id), 'get() passes the id as a parameter');
+
+    const paymentId = '66666666-6666-4666-8666-666666666666';
+    const marked = await repository.markPromoted(baseRow.id, paymentId);
+    assert.equal(marked?.promotedPaymentId, paymentId);
+    assert.ok(marked?.promotedAt && !Number.isNaN(Date.parse(marked.promotedAt)));
+    const markCall = calls.at(-1);
+    assert.match(markCall?.sql ?? '', /UPDATE confetti_v2\.shadow_payments/);
+    assert.match(markCall?.sql ?? '', /promoted_at = now\(\)/);
+    assert.match(markCall?.sql ?? '', /promoted_payment_id = \$2/);
+    assert.match(markCall?.sql ?? '', /WHERE id = \$1/);
+    assert.deepEqual(markCall?.values, [baseRow.id, paymentId]);
+    assert.ok(!(markCall?.sql ?? '').includes(paymentId), 'markPromoted passes values as parameters');
+  });
+});
+
+function candidateForPromotion() {
+  return {
+    provider: 'lago',
+    providerReference: 'inv-promote-1',
+    status: 'succeeded' as const,
+    method: 'mpesa',
+    amountMinor: 3000,
+    currency: 'KES' as const,
+    payerLabel: 'Alice Payer',
+    organizationId: 'org-1',
+    eventType: 'invoice.payment_succeeded',
+    sourceWebhookId: 9,
+  };
+}
+
+describe('shadow promotion migration 004', () => {
+  it('adds promoted_at and promoted_payment_id additively with a promoted_at index', async () => {
+    const sql = await readFile(new URL('../../../database/migrations/004_shadow_promotion.sql', import.meta.url), 'utf8');
+    assert.match(sql, /ALTER TABLE confetti_v2\.shadow_payments ADD COLUMN IF NOT EXISTS promoted_at timestamptz/);
+    assert.match(sql, /promoted_payment_id uuid REFERENCES confetti_v2\.payments\(id\) ON DELETE SET NULL/);
+    assert.match(sql, /CREATE INDEX IF NOT EXISTS shadow_payments_promoted_at_idx ON confetti_v2\.shadow_payments \(promoted_at\)/);
   });
 });

@@ -58,11 +58,39 @@ export class PostgresShadowPaymentRepository implements ShadowPaymentRepository 
     return { total: Number(row.total ?? 0) };
   }
 
+  async get(id: string): Promise<ShadowPaymentSummary | null> {
+    const result = await this.pool.query(
+      `SELECT id, provider, provider_reference, status, method, amount_minor, currency,
+              payer_label, organization_id, event_type, source_webhook_id, created_at,
+              promoted_at, promoted_payment_id
+       FROM confetti_v2.shadow_payments
+       WHERE id = $1`,
+      [id],
+    );
+    const row = (result.rows ?? [])[0] as Record<string, unknown> | undefined;
+    return row ? shadowPaymentFromRow(row) : null;
+  }
+
+  async markPromoted(id: string, paymentId: string): Promise<ShadowPaymentSummary | null> {
+    const result = await this.pool.query(
+      `UPDATE confetti_v2.shadow_payments
+       SET promoted_at = now(), promoted_payment_id = $2
+       WHERE id = $1
+       RETURNING id, provider, provider_reference, status, method, amount_minor, currency,
+                 payer_label, organization_id, event_type, source_webhook_id, created_at,
+                 promoted_at, promoted_payment_id`,
+      [id, paymentId],
+    );
+    const row = (result.rows ?? [])[0] as Record<string, unknown> | undefined;
+    return row ? shadowPaymentFromRow(row) : null;
+  }
+
   async list(limit?: number): Promise<ShadowPaymentSummary[]> {
     const effectiveLimit = sanitizeShadowListLimit(limit);
     const result = await this.pool.query(
       `SELECT id, provider, provider_reference, status, method, amount_minor, currency,
-              payer_label, organization_id, event_type, source_webhook_id, created_at
+              payer_label, organization_id, event_type, source_webhook_id, created_at,
+              promoted_at, promoted_payment_id
        FROM confetti_v2.shadow_payments
        ORDER BY created_at DESC, id DESC
        LIMIT $1`,

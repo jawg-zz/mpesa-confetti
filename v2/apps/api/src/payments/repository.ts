@@ -1,10 +1,21 @@
-import type { PaymentSummary, PaymentStatus, CreatePaymentRequest } from '@confetti/contracts';
+import type { PaymentMethod, PaymentSummary, PaymentStatus, CreatePaymentRequest } from '@confetti/contracts';
+
+export interface InsertPromotedPaymentInput {
+  id: string;
+  method: PaymentMethod;
+  amountMinor: number;
+  currency: 'KES';
+  payerLabel: string | null;
+  providerReference: string;
+}
 
 export interface PaymentRepository {
   list(): Promise<PaymentSummary[]>;
   get(id: string): Promise<PaymentSummary | null>;
   create(request: CreatePaymentRequest): Promise<PaymentSummary>;
   transition(id: string, status: Exclude<PaymentStatus, 'pending'>): Promise<PaymentSummary | null>;
+  findByProviderReference(reference: string): Promise<PaymentSummary | null>;
+  insertPromoted(input: InsertPromotedPaymentInput): Promise<PaymentSummary>;
 }
 
 export function paymentFromRow(row: Record<string, unknown>): PaymentSummary {

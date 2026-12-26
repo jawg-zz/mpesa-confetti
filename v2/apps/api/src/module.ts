@@ -16,6 +16,7 @@ import type { WebhookInboxRepository } from './webhooks/repository';
 import { MemoryShadowPaymentRepository } from './payments/shadow.memory.repository';
 import { PostgresShadowPaymentRepository } from './payments/shadow.postgres.repository';
 import { ShadowPaymentsService } from './payments/shadow-payments.service';
+import { ShadowPromotionService } from './payments/shadow-promotion.service';
 import { ShadowProcessingWorker } from './payments/shadow-processing.worker';
 import type { ShadowPaymentRepository } from './payments/shadow.repository';
 
@@ -106,7 +107,7 @@ function authorizeAdmin(authorization?: string) {
   }
 }
 @Controller('admin') class AdminController {
-  constructor(private readonly webhookInbox: WebhookInboxService, private readonly shadowPayments: ShadowPaymentsService) {}
+  constructor(private readonly webhookInbox: WebhookInboxService, private readonly shadowPayments: ShadowPaymentsService, private readonly shadowPromotion: ShadowPromotionService) {}
   @Get('status') status(@Headers('authorization') authorization?: string) {
     authorizeAdmin(authorization);
     return { status: 'ok', service: 'confetti-v2-api' };
@@ -128,6 +129,33 @@ function authorizeAdmin(authorization?: string) {
       throw new NotFoundException({ error: 'shadow-processing-disabled' });
     }
     return this.shadowPayments.processPending(20);
+  }
+  @Get('shadow-payments/reconciliation') async shadowReconciliation(@Headers('authorization') authorization?: string) {
+    authorizeAdmin(authorization);
+    if (process.env.CONFETTI_V2_LAGO_SHADOW_PROCESSING !== 'true' || process.env.NODE_ENV === 'production') {
+      throw new NotFoundException({ error: 'shadow-processing-disabled' });
+    }
+    return this.shadowPromotion.reconcile();
+  }
+  @Post('shadow-payments/:id/promote') @HttpCode(200) async promoteShadowPayment(@Param('id') id: string, @Headers('authorization') authorization?: string) {
+    authorizeAdmin(authorization);
+    if (process.env.CONFETTI_V2_LAGO_PROMOTION !== 'true' || process.env.NODE_ENV === 'production') {
+      throw new NotFoundException({ error: 'shadow-promotion-disabled' });
+    }
+    try {
+      return await this.shadowPromotion.promote(id);
+    } catch (error) {
+      const failure = error as { code?: unknown; status?: unknown; statusCode?: unknown; message?: unknown };
+      const status = typeof failure?.status === 'number' ? failure.status : failure?.statusCode;
+      const message = typeof failure?.message === 'string' && failure.message ? failure.message : undefined;
+      if (status === 404 || failure?.code === 'shadow-payment-not-found') {
+        throw new NotFoundException({ error: 'shadow-payment-not-found', message: message ?? 'Shadow payment not found.' });
+      }
+      if (status === 409 || failure?.code === 'shadow-promotion-blocked' || failure?.code === 'shadow-promotion-conflict') {
+        throw new ConflictException({ error: typeof failure?.code === 'string' ? failure.code : 'shadow-promotion-conflict', message: message ?? 'Shadow payment promotion conflict.' });
+      }
+      throw error;
+    }
   }
 }
 // Lago headers: X-Lago-Signature, X-Lago-Signature-Algorithm (default jwt), X-Lago-Unique-Key
@@ -224,5 +252,5 @@ const repositoryProvider = {
 };
 @Module({
   controllers: [HealthController, PaymentsController, AdminController, LagoWebhookController],
-  providers: [repositoryProvider, webhookInboxRepositoryProvider, shadowPaymentRepositoryProvider, migrationProvider, PaymentEvents, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }, { provide: WebhookInboxService, useFactory: (repo: WebhookInboxRepository) => new WebhookInboxService(repo), inject: [WEBHOOK_INBOX_REPOSITORY] }, { provide: ShadowPaymentsService, useFactory: (inbox: WebhookInboxRepository, shadows: ShadowPaymentRepository) => new ShadowPaymentsService(inbox, shadows), inject: [WEBHOOK_INBOX_REPOSITORY, SHADOW_PAYMENT_REPOSITORY] }, { provide: ShadowProcessingWorker, useFactory: (shadowPayments: ShadowPaymentsService) => new ShadowProcessingWorker(shadowPayments), inject: [ShadowPaymentsService] }],
+  providers: [repositoryProvider, webhookInboxRepositoryProvider, shadowPaymentRepositoryProvider, migrationProvider, PaymentEvents, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }, { provide: WebhookInboxService, useFactory: (repo: WebhookInboxRepository) => new WebhookInboxService(repo), inject: [WEBHOOK_INBOX_REPOSITORY] }, { provide: ShadowPaymentsService, useFactory: (inbox: WebhookInboxRepository, shadows: ShadowPaymentRepository) => new ShadowPaymentsService(inbox, shadows), inject: [WEBHOOK_INBOX_REPOSITORY, SHADOW_PAYMENT_REPOSITORY] }, { provide: ShadowPromotionService, useFactory: (shadows: ShadowPaymentRepository, payments: PaymentRepository) => new ShadowPromotionService(shadows, payments), inject: [SHADOW_PAYMENT_REPOSITORY, PAYMENT_REPOSITORY] }, { provide: ShadowProcessingWorker, useFactory: (shadowPayments: ShadowPaymentsService) => new ShadowProcessingWorker(shadowPayments), inject: [ShadowPaymentsService] }],
 }) export class AppModule {}

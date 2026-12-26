@@ -8,7 +8,7 @@ This is an isolated staging recipe for the `v2/` workspace. It does not modify t
 - Staging-only `CONFETTI_V2_ADMIN_TOKEN` and `CONFETTI_V2_DB_PASSWORD` values. Compose refuses to start without them. Do not use production credentials. For local staging, copy `deploy/.env.example` to `deploy/.env` and replace both placeholders with unique long random values (for example, `openssl rand -hex 32`; hex is convenient for the database password used in `DATABASE_URL`). `.env` is ignored by the v2 Docker build context.
 - Optional `CONFETTI_V2_WEB_PORT` (defaults to `8080`). The browser-facing app and API health route are served on that port, at `/` and `/api/health` respectively.
 
-Compose starts a private PostgreSQL 16 service with a named v2 staging volume, waits for `pg_isready`, then starts the API. The API connects using `DATABASE_URL`, applies the idempotent additive `database/migrations/001_v2_foundation.sql`, `database/migrations/002_webhook_inbox.sql`, and `database/migrations/003_shadow_payments.sql` migrations at startup, in order, and records all three versions (`001_v2_foundation`, `002_webhook_inbox`, and `003_shadow_payments`) in `confetti_v2.schema_migrations`. Only objects in the `confetti_v2` schema are created; no legacy table is changed. The API binds `0.0.0.0:4101` inside Compose, not on the host. Health checks gate web startup.
+Compose starts a private PostgreSQL 16 service with a named v2 staging volume, waits for `pg_isready`, then starts the API. The API connects using `DATABASE_URL`, applies the idempotent additive `database/migrations/001_v2_foundation.sql`, `database/migrations/002_webhook_inbox.sql`, `database/migrations/003_shadow_payments.sql`, and `database/migrations/004_shadow_promotion.sql` migrations at startup, in order, and records all four versions (`001_v2_foundation`, `002_webhook_inbox`, `003_shadow_payments`, and `004_shadow_promotion`) in `confetti_v2.schema_migrations`. Only objects in the `confetti_v2` schema are created; no legacy table is changed. The API binds `0.0.0.0:4101` inside Compose, not on the host. Health checks gate web startup.
 
 ## Build and run
 
@@ -44,10 +44,11 @@ foundation for Lago webhooks. It stores verified events in
 **not** match payments, call any provider, create payments, or produce
 SSE payment events. A separate, admin-triggered step (below)
 projects a verified event into the separate `confetti_v2.shadow_payments`
-table (via `003_shadow_payments.sql`); that step never creates or
-changes a live payment, invoice, subscription, or payment-status
-change, and a stored webhook must not be treated as proof of funds
-received.
+table (via `003_shadow_payments.sql`); that processing step never
+creates or changes a live payment, invoice, subscription, or
+payment-status change (the separate, explicitly gated admin promotion
+step below is the only shadow-to-live copy), and a stored webhook
+must not be treated as proof of funds received.
 
 The endpoint is enabled only when `CONFETTI_V2_LAGO_WEBHOOKS === "true"`
 and `NODE_ENV !== "production"`; otherwise it returns 404. The Compose
@@ -130,12 +131,15 @@ staging.
 Verified inbox events can be projected into a separate shadow table —
 `confetti_v2.shadow_payments` (via `003_shadow_payments.sql`, which
 also adds `attempts`, `last_error`, and `processing_result` columns to
-`confetti_v2.webhook_inbox`) — without touching live payments. Shadow
-rows are not live payments: they are never written to
-`confetti_v2.payments`, never returned by `GET /api/payments`, never
-emitted on the SSE payment feed, and never exposed publicly. They are
-an operator-only reconciliation aid, still not proof of funds
-received.
+`confetti_v2.webhook_inbox`) — without touching live payments.
+Processing alone never writes a shadow row to `confetti_v2.payments`.
+Shadow rows themselves are not live payments: they are never returned
+by `GET /api/payments` as shadow rows and never emitted on the SSE
+payment feed, and they are never exposed publicly. The separate
+flag-gated promotion step below can copy a validated shadow row into
+the live payments table through an explicit admin call; until then
+shadow rows are an operator-only reconciliation aid, still not proof
+of funds received.
 
 Processing is explicit by default: an operator calls the admin
 endpoint below. An optional background worker (enabled only when both
@@ -194,7 +198,8 @@ invalid, and is clamped to `500..60000` ms. Each tick calls
 `ShadowPaymentsService.processPending(20)` — the same processing used by
 `POST /api/admin/shadow-payments/process` — so per-row claiming, mapping,
 retry/`attempts`, and idempotency behavior are identical, and shadow rows
-are still never live payments or SSE events.
+and processing still creates no live payment and emits no SSE event
+(it does not promote).
 
 Overlap protection: a tick never runs concurrently with another tick. A
 boolean guard plus a tracked in-flight promise mean interval (or direct)
@@ -269,7 +274,7 @@ bearer, gated by the same
 check as the process endpoint (404 when disabled). Each row exposes only allowlisted safe fields (`id`,
 `provider`, `providerReference`, `status`, `method`, `amountMinor`,
 `currency`, `payerLabel`, `organizationId`, `eventType`,
-`sourceWebhookId`, `createdAt`) — never the raw webhook payload.
+`sourceWebhookId`, `createdAt`, `promotedAt`, `promotedPaymentId`) — never the raw webhook payload. `promotedAt`/`promotedPaymentId` are null until the row is promoted (see below); `004_shadow_promotion.sql` adds the underlying `promoted_at`/`promoted_payment_id` columns plus an index on `promoted_at`.
 
 Privacy caveat: shadow rows copy a small subset of the webhook
 payload (payer label, organization and invoice identifiers, amount)
@@ -277,6 +282,112 @@ into a second table. Treat `confetti_v2.shadow_payments` like the
 inbox: staging-only, admin-only access, no payloads in tickets, logs,
 or the browser, no retention/redaction job yet, and no production
 Lago webhooks to staging.
+
+#### Shadow reconciliation and flag-gated promotion
+
+`004_shadow_promotion.sql` adds `promoted_at timestamptz` and
+`promoted_payment_id uuid REFERENCES confetti_v2.payments(id) ON
+DELETE SET NULL` to `confetti_v2.shadow_payments`, plus an index on
+`promoted_at`. These columns record when (and into which live payment)
+a shadow row was promoted; both are null until promotion.
+
+Two admin endpoints expose reconciliation and promotion. Both
+require the same `CONFETTI_V2_ADMIN_TOKEN` bearer (401 when
+missing/invalid) and return 404 in production or when their flag is
+not `"true"`:
+
+```http
+GET  /api/admin/shadow-payments/reconciliation
+POST /api/admin/shadow-payments/:id/promote
+```
+
+- Reconciliation is gated by
+  `CONFETTI_V2_LAGO_SHADOW_PROCESSING === "true"` (the same flag as
+  shadow list/process) and `NODE_ENV !== "production"`.
+- Promotion is gated by the separate
+  `CONFETTI_V2_LAGO_PROMOTION === "true"` and
+  `NODE_ENV !== "production"`. The Compose staging recipe passes it
+  through with a safe default off
+  (`CONFETTI_V2_LAGO_PROMOTION: ${CONFETTI_V2_LAGO_PROMOTION:-false}`),
+  so promotion is **disabled by default** even in a staging
+  environment where shadow processing is enabled; the two flags must
+  be enabled independently.
+
+Reconciliation (`ShadowPromotionService.reconcile()`) reads up to
+1000 shadow rows and returns top-level counts
+(`total`, `promoted`, `blocked`, `matched`, `conflict`,
+`promotable`) plus a safe per-row list (`shadowId`,
+`providerReference`, `category`, `reason`, `method`, `amountMinor`,
+`currency`, `paymentId`, `promotedAt`, `promotedPaymentId` — never a
+raw webhook payload). Each row is classified in this order:
+
+- `promoted` — `promoted_at` is set; the row was already promoted
+  (`paymentId` is its `promotedPaymentId`).
+- `blocked` — not promoted, and the method is missing or (after
+  trimming/lower-casing) is not `mpesa`/`card`, or another field is
+  invalid (missing provider reference, status other than
+  `succeeded`, a non-integer or out-of-range `amountMinor`
+  (`100..100000000`), or a currency other than `KES`). The `reason`
+  names the failing check (e.g. `missing-method`, `invalid-method`,
+  `invalid-amount`).
+- `matched` — valid, and a live payment already exists for the
+  `providerReference` that matches on status `succeeded`,
+  `amountMinor`, currency `KES`, and method.
+- `conflict` — valid, but a live payment for that
+  `providerReference` differs in any of those fields.
+- `promotable` — valid and no live payment exists for that
+  `providerReference`.
+
+Promotion (`POST /api/admin/shadow-payments/:id/promote`, HTTP 200 on
+success, returning `{shadowId, paymentId, providerReference}`):
+
+- a missing shadow id returns 404;
+- a blocked shadow (missing/invalid method or invalid fields) or a
+  conflicting live payment returns 409
+  (`shadow-promotion-blocked` / `shadow-promotion-conflict`);
+- an already promoted shadow returns its existing promotion;
+- an exactly matched live payment (same criteria as `matched`
+  above) marks the shadow promoted against that payment and returns
+  it, without creating a duplicate live payment;
+- otherwise it inserts a new live payment and then marks the shadow
+  promoted. The live payment is written with status `succeeded`,
+  the normalized `mpesa`/`card` method, the shadow `amountMinor`,
+  currency `KES`, the shadow `payerLabel`,
+  `is_simulated = false`, and
+  `provider_reference = <shadow providerReference>`. The insert uses
+  `ON CONFLICT (provider_reference) WHERE provider_reference IS NOT
+  NULL DO NOTHING` and then fetches the existing row, and the
+  returned payment is re-checked against the shadow before marking:
+  if a concurrent promotion inserted a differing payment first, the
+  call returns 409 instead of marking the shadow. Marking sets
+  `promoted_at = now()` and `promoted_payment_id` (via
+  `markPromoted(id, paymentId)`).
+
+Idempotency is therefore enforced at every layer: the unique partial
+index on `payments.provider_reference`, the
+`ON CONFLICT ... DO NOTHING` insert-and-fetch in `insertPromoted`,
+the `promoted_at`/`promoted_payment_id` link on the shadow row, and
+the already-promoted/exact-match short-circuits in `promote()`.
+Re-promoting the same shadow returns the same `paymentId` and
+creates no second live payment. Promotion never infers a method: a
+shadow row whose method was never present (the mapper leaves it
+null) stays `blocked` until an operator resolves it out of band;
+promotion does not guess.
+
+Visibility caveats: because a promoted payment is written with
+`is_simulated = false`, it **does** appear in `GET /api/payments`
+(and `GET /api/payments/:id`) as a succeeded payment. The browser UI,
+however, is simulated-only — it keeps only rows with
+`isSimulated === true` (`apps/web/src/ui.tsx`) — so a promoted
+payment is filtered out of the UI lists/counters and does not
+trigger the simulated-success notice. Promotion also emits **no SSE
+event**: `ShadowPromotionService` depends only on the shadow and
+payment repositories (never on `PaymentEvents`), so subscribers are
+not notified when a shadow is promoted; the row is simply there on
+the next `GET /api/payments` read. Promotion is still a staging-only
+operator action on already-verified, already-mapped shadow fields —
+it does not re-verify funds with any provider and must not be
+treated as proof of funds received.
 
 ### Live payment updates
 
@@ -294,7 +405,7 @@ npm test
 npm run smoke
 ```
 
-The smoke runner boots compiled API and web processes on loopback using the explicit in-memory **test adapter**, not PostgreSQL. It checks creation/readback, pending → failed → succeeded, rejection of unauthenticated simulation and terminal regression, and source-level absence of provider clients. It never contacts a payment provider. Its SSE smoke coverage opens the real `GET /api/payments/events` endpoint before the succeeding sandbox transition (the stream has no replay), asserts HTTP 200 with `content-type: text/event-stream`, then reads the named `payment` event for that draft and asserts it contains the draft's payment id and `succeeded` status. Its Lago shadow coverage posts one signed successful invoice event in addition to the earlier inbox events, calls the admin process endpoint and asserts the counts, the drained inbox stats (`pending: 0`), and the single shadow row's `providerReference`/`amountMinor`/`status`/`payerLabel`/`organizationId`/`eventType`, then re-runs processing and asserts zero claimed rows and no duplicate shadow payment. The smoke API explicitly sets `CONFETTI_V2_LAGO_SHADOW_WORKER=false`, so smoke exercises the manual admin endpoint only and never enables the background worker; the worker itself is covered by API unit tests with a mocked `processPending`. The SSE socket is bounded by an abort timeout and cancelled in a `finally` block, so a missing event fails the smoke run instead of hanging it. PostgreSQL repository behavior is covered at a mocked SQL boundary. To verify real persistence in a deployment, use the isolated Compose staging database and restart the API container after creating a record; no existing or live database should be targeted by tests.
+The smoke runner boots compiled API and web processes on loopback using the explicit in-memory **test adapter**, not PostgreSQL. It checks creation/readback, pending → failed → succeeded, rejection of unauthenticated simulation and terminal regression, and source-level absence of provider clients. It never contacts a payment provider. Its SSE smoke coverage opens the real `GET /api/payments/events` endpoint before the succeeding sandbox transition (the stream has no replay), asserts HTTP 200 with `content-type: text/event-stream`, then reads the named `payment` event for that draft and asserts it contains the draft's payment id and `succeeded` status. Its Lago shadow coverage posts two signed successful invoice events in addition to the earlier inbox events (the first with no payment method, the second with `invoice.payment_method="mpesa"` and currency KES), calls the admin process endpoint and asserts the counts, the drained inbox stats (`pending: 0`), and both shadow rows' `providerReference`/`amountMinor`/`status`/`payerLabel`/`organizationId`/`eventType`/`method`, then re-runs processing and asserts zero claimed rows and no duplicate shadow payment. Its promotion coverage (the smoke API sets `CONFETTI_V2_LAGO_PROMOTION=true` alongside the shadow processing flag) asserts reconciliation counts `blocked: 1, promotable: 1` (plus zero promoted/matched/conflict), a 409 promoting the blocked row, a 404 promoting a missing row, a 200 promoting the mpesa row into exactly one succeeded `isSimulated=false` live payment in `GET /api/payments` linked via the shadow row's `promotedPaymentId`, and an idempotent second promotion returning the same payment with no additional live row. The smoke API explicitly sets `CONFETTI_V2_LAGO_SHADOW_WORKER=false`, so smoke exercises the manual admin endpoint only and never enables the background worker; the worker itself is covered by API unit tests with a mocked `processPending`. The SSE socket is bounded by an abort timeout and cancelled in a `finally` block, so a missing event fails the smoke run instead of hanging it. PostgreSQL repository behavior is covered at a mocked SQL boundary. To verify real persistence in a deployment, use the isolated Compose staging database and restart the API container after creating a record; no existing or live database should be targeted by tests.
 
 ## Stop and data lifecycle
 
@@ -306,4 +417,4 @@ This leaves the named staging database volume in place. Removing it is destructi
 
 ## Staging-only limitations and no cutover
 
-This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider payment verification or live payment processing: the Lago webhook inbox above only verifies signatures and stores events durably, and the admin-triggered step above (or the explicitly enabled background worker) only projects selected verified events into the separate shadow table. The optional background worker above is the only polling path, and it only projects selected verified events into the separate shadow table via the same `processPending(20)` logic; there is no code path from a Lago webhook to a live payment or payment-status change, with or without the worker enabled. There is also no production authentication/session design, TLS/ingress, rate limiting, production secret manager, or operational approval. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use.
+This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider payment verification or live payment processing: the Lago webhook inbox above only verifies signatures and stores events durably, and the admin-triggered step above (or the explicitly enabled background worker) only projects selected verified events into the separate shadow table. The optional background worker above is the only polling path, and it only projects selected verified events into the separate shadow table via the same `processPending(20)` logic; neither processing nor the worker creates a live payment. The only shadow-to-live path is the explicit, separately flag-gated admin promotion endpoint above (`CONFETTI_V2_LAGO_PROMOTION`, default off, non-production only), which copies a validated shadow row into the live payments table with `is_simulated=false` and emits no SSE event; it still does not verify funds with any provider. There is also no production authentication/session design, TLS/ingress, rate limiting, production secret manager, or operational approval. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use.

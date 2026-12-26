@@ -30,6 +30,8 @@ export class MemoryShadowPaymentRepository implements ShadowPaymentRepository {
       eventType: candidate.eventType ?? null,
       sourceWebhookId: candidate.sourceWebhookId ?? null,
       createdAt: new Date().toISOString(),
+      promotedAt: null,
+      promotedPaymentId: null,
     };
     this.rows.push(row);
     return { id: row.id, duplicate: false, inserted: true };
@@ -46,6 +48,19 @@ export class MemoryShadowPaymentRepository implements ShadowPaymentRepository {
 
   async stats() {
     return { total: this.rows.length };
+  }
+
+  async get(id: string): Promise<ShadowPaymentSummary | null> {
+    const row = this.rows.find((candidate) => candidate.id === id);
+    return row ? { ...row } : null;
+  }
+
+  async markPromoted(id: string, paymentId: string): Promise<ShadowPaymentSummary | null> {
+    const row = this.rows.find((candidate) => candidate.id === id);
+    if (!row) return null;
+    row.promotedAt = new Date().toISOString();
+    row.promotedPaymentId = paymentId;
+    return { ...row };
   }
 
   async list(limit?: number): Promise<ShadowPaymentSummary[]> {

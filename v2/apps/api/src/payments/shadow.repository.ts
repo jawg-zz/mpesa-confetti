@@ -1,7 +1,9 @@
 /**
  * Shadow payments: a separate, admin-only projection of verified Lago
- * inbox events. These rows are NOT live payments: they never appear in
- * `confetti_v2.payments`, `GET /payments`, or the SSE payment feed.
+ * inbox events. A shadow row itself is not a live payment: it never
+ * appears in the SSE payment feed. Promotion (flag-gated, admin-only)
+ * is the only path that copies a validated shadow row into the live
+ * payments table; see ShadowPromotionService.
  */
 
 export interface ShadowPaymentCandidate {
@@ -36,6 +38,8 @@ export interface ShadowPaymentSummary {
   eventType: string | null;
   sourceWebhookId: number | string | null;
   createdAt: string;
+  promotedAt: string | null;
+  promotedPaymentId: string | null;
 }
 
 export type ShadowPaymentRow = ShadowPaymentSummary;
@@ -55,6 +59,8 @@ export interface ShadowPaymentRepository {
   insert(candidate: ShadowPaymentCandidate): Promise<ShadowPaymentInsertResult>;
   stats(): Promise<ShadowPaymentStats>;
   list(limit?: number): Promise<ShadowPaymentSummary[]>;
+  get(id: string): Promise<ShadowPaymentSummary | null>;
+  markPromoted(id: string, paymentId: string): Promise<ShadowPaymentSummary | null>;
 }
 
 export type ShadowPaymentsRepository = ShadowPaymentRepository;
@@ -76,6 +82,8 @@ export function shadowPaymentFromRow(row: Record<string, unknown>): ShadowPaymen
     eventType: (row.event_type ?? row.eventType) == null ? null : String(row.event_type ?? row.eventType),
     sourceWebhookId: normalizeSourceWebhookId(row.source_webhook_id ?? row.sourceWebhookId ?? null),
     createdAt: toIsoString(row.created_at ?? row.createdAt),
+    promotedAt: (row.promoted_at ?? row.promotedAt) == null ? null : toIsoString(row.promoted_at ?? row.promotedAt),
+    promotedPaymentId: (row.promoted_payment_id ?? row.promotedPaymentId) == null ? null : String(row.promoted_payment_id ?? row.promotedPaymentId),
   };
 }
 

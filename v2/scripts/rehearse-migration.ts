@@ -13,6 +13,7 @@ const MIGRATIONS: Array<{ file: string; version: string }> = [
   { file: '001_v2_foundation.sql', version: '001_v2_foundation' },
   { file: '002_webhook_inbox.sql', version: '002_webhook_inbox' },
   { file: '003_shadow_payments.sql', version: '003_shadow_payments' },
+  { file: '004_shadow_promotion.sql', version: '004_shadow_promotion' },
 ];
 
 const client = new Client({ connectionString });
@@ -29,6 +30,10 @@ try {
   if (!tableNames.includes('payments')) throw new Error('Migration verification failed: payments table missing.');
   if (!tableNames.includes('webhook_inbox')) throw new Error('Migration verification failed: webhook_inbox table missing.');
   if (!tableNames.includes('shadow_payments')) throw new Error('Migration verification failed: shadow_payments table missing.');
+  const shadowPromotionCheck = await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema='confetti_v2' AND table_name='shadow_payments' AND column_name IN ('promoted_at', 'promoted_payment_id') ORDER BY column_name");
+  const shadowPromotionColumns = shadowPromotionCheck.rows.map((row: { column_name: string }) => row.column_name);
+  if (!shadowPromotionColumns.includes('promoted_at')) throw new Error('Migration verification failed: shadow_promotion promoted_at column missing on shadow_payments.');
+  if (!shadowPromotionColumns.includes('promoted_payment_id')) throw new Error('Migration verification failed: shadow_promotion promoted_payment_id column missing on shadow_payments.');
   await client.query('ROLLBACK'); // rehearsal leaves no database changes behind
   console.log('Disposable migration rehearsal passed; transaction rolled back. Objects:', tableNames.join(', '));
 } catch (error) { await client.query('ROLLBACK'); throw error; } finally { await client.end(); }

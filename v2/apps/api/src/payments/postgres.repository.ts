@@ -2,7 +2,9 @@ import { Pool } from 'pg';
 import { randomUUID } from 'node:crypto';
 import type { CreatePaymentRequest, PaymentStatus } from '@confetti/contracts';
 import { canTransitionPaymentStatus } from '@confetti/contracts';
-import { paymentFromRow, type PaymentRepository } from './repository';
+import { paymentFromRow, type InsertPromotedPaymentInput, type PaymentRepository } from './repository';
+
+const PAYMENT_COLUMNS = 'id,status,method,amount_minor,currency,payer_label,is_simulated,provider_reference,created_at';
 
 export class PostgresPaymentRepository implements PaymentRepository {
   constructor(private readonly pool: Pool) {}
@@ -20,6 +22,26 @@ export class PostgresPaymentRepository implements PaymentRepository {
       [randomUUID(), 'pending', request.method, request.amountMinor, 'KES', null, true],
     );
     return paymentFromRow(result.rows[0]);
+  }
+  async findByProviderReference(reference: string) {
+    const result = await this.pool.query(
+      `SELECT ${PAYMENT_COLUMNS} FROM confetti_v2.payments WHERE provider_reference=$1`,
+      [reference],
+    );
+    return result.rows[0] ? paymentFromRow(result.rows[0]) : null;
+  }
+  async insertPromoted(input: InsertPromotedPaymentInput) {
+    const result = await this.pool.query(
+      `INSERT INTO confetti_v2.payments (id,status,method,amount_minor,currency,payer_label,is_simulated,provider_reference)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT (provider_reference) WHERE provider_reference IS NOT NULL DO NOTHING
+       RETURNING ${PAYMENT_COLUMNS}`,
+      [input.id, 'succeeded', input.method, input.amountMinor, input.currency, input.payerLabel, false, input.providerReference],
+    );
+    if (result.rows[0]) return paymentFromRow(result.rows[0]);
+    const existing = await this.findByProviderReference(input.providerReference);
+    if (!existing) throw new Error('promoted payment conflict: existing payment not found for provider reference');
+    return existing;
   }
   async transition(id: string, status: Exclude<PaymentStatus, 'pending'>) {
     const current = await this.get(id);

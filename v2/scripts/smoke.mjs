@@ -75,7 +75,7 @@ try {
     return `${headerSegment}.${payloadSegment}.${signer.sign(signingKey).toString('base64url')}`;
   }
   api = launch(process.execPath, ['apps/api/dist/main.js'], {
-    NODE_ENV: 'development', CONFETTI_BIND_HOST: '127.0.0.1', PORT: String(apiPort), CONFETTI_V2_ADMIN_TOKEN: token, CONFETTI_V2_STORAGE: 'memory', CONFETTI_V2_SANDBOX_SIMULATOR: 'true', CONFETTI_V2_LAGO_WEBHOOKS: 'true', CONFETTI_V2_LAGO_PUBLIC_KEY_B64: lagoPublicKeyB64, CONFETTI_V2_LAGO_SHADOW_PROCESSING: 'true', CONFETTI_V2_LAGO_SHADOW_WORKER: 'false',
+    NODE_ENV: 'development', CONFETTI_BIND_HOST: '127.0.0.1', PORT: String(apiPort), CONFETTI_V2_ADMIN_TOKEN: token, CONFETTI_V2_STORAGE: 'memory', CONFETTI_V2_SANDBOX_SIMULATOR: 'true', CONFETTI_V2_LAGO_WEBHOOKS: 'true', CONFETTI_V2_LAGO_PUBLIC_KEY_B64: lagoPublicKeyB64, CONFETTI_V2_LAGO_SHADOW_PROCESSING: 'true', CONFETTI_V2_LAGO_PROMOTION: 'true', CONFETTI_V2_LAGO_SHADOW_WORKER: 'false',
   });
   web = launch(process.execPath, ['../../node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'], {}, path.join(root, 'apps/web'));
 
@@ -250,12 +250,15 @@ try {
   assert.equal(inboxStatsResponse.status, 200, 'configured local fixture bearer should authorize webhook inbox stats');
   assert.deepEqual(await inboxStatsResponse.json(), { total: 4, pending: 4 }, 'four distinct Lago events are stored once each and remain pending; duplicates and rejected deliveries store nothing');
 
-  // Lago shadow payments: one signed successful invoice event on top of
-  // the four pending events above. Admin-triggered processing claims
-  // all five pending rows (up to 20), maps only the successful one
-  // into the separate shadow table, and ignores the other four (none
-  // carries a succeeded/paid payment_status). Shadow rows are
-  // admin-only: no public exposure, no live payment, no SSE payment.
+  // Lago shadow payments: two signed successful invoice events on top
+  // of the four pending events above. Admin-triggered processing
+  // claims all six pending rows (up to 20), maps the two successful
+  // ones into the separate shadow table, and ignores the other four
+  // (none carries a succeeded/paid payment_status). Shadow rows are
+  // admin-only: no public exposure and processing creates no live
+  // payment. The first successful invoice has no method and is later
+  // blocked from promotion; the second carries payment_method
+  // "mpesa" and is promotable under the promotion flag set above.
   const deniedShadowList = await fetch(`${apiBase}/admin/shadow-payments`);
   assert.equal(deniedShadowList.status, 401, 'shadow payments list must deny a missing bearer');
   const deniedShadowProcess = await fetch(`${apiBase}/admin/shadow-payments/process`, { method: 'POST' });
@@ -274,28 +277,55 @@ try {
   const shadowResponse = await lagoPost(lagoToken(shadowEvent), JSON.stringify(shadowEvent));
   assert.equal(shadowResponse.status, 200, 'signed successful Lago invoice event should be accepted');
   assert.deepEqual(await shadowResponse.json(), { ok: true });
+  const promotableShadowEvent = {
+    webhook_type: 'invoice.payment_succeeded',
+    organization_id: 'smoke-org-1',
+    invoice: {
+      lago_id: 'smoke-shadow-invoice-2',
+      payment_status: 'succeeded',
+      total_amount_cents: 3000,
+      currency: 'KES',
+      payment_method: 'mpesa',
+      customer: { name: 'Smoke Payer Two' },
+    },
+  };
+  const promotableShadowResponse = await lagoPost(lagoToken(promotableShadowEvent), JSON.stringify(promotableShadowEvent));
+  assert.equal(promotableShadowResponse.status, 200, 'second signed successful Lago invoice event with a payment method should be accepted');
+  assert.deepEqual(await promotableShadowResponse.json(), { ok: true });
   const processResponse = await fetch(`${apiBase}/admin/shadow-payments/process`, {
     method: 'POST', headers: { authorization: `Bearer ${token}` },
   });
   assert.equal(processResponse.status, 200, 'admin shadow processing should succeed with the configured flag');
-  assert.deepEqual(await processResponse.json(), { claimed: 5, stored: 1, duplicates: 0, ignored: 4, errors: 0 }, 'processing claims the five pending rows: one mapped, four ignored, no errors');
+  assert.deepEqual(await processResponse.json(), { claimed: 6, stored: 2, duplicates: 0, ignored: 4, errors: 0 }, 'processing claims the six pending rows: two mapped, four ignored, no errors');
   const processedInboxResponse = await fetch(`${apiBase}/admin/webhook-inbox`, { headers: { authorization: `Bearer ${token}` } });
   assert.equal(processedInboxResponse.status, 200, 'admin bearer should authorize webhook inbox stats after processing');
-  assert.deepEqual(await processedInboxResponse.json(), { total: 5, pending: 0 }, 'all five Lago events are now processed; none remain pending');
+  assert.deepEqual(await processedInboxResponse.json(), { total: 6, pending: 0 }, 'all six Lago events are now processed; none remain pending');
   const shadowListResponse = await fetch(`${apiBase}/admin/shadow-payments`, { headers: { authorization: `Bearer ${token}` } });
   assert.equal(shadowListResponse.status, 200, 'admin bearer should authorize the shadow payments list');
   const shadowList = await shadowListResponse.json();
-  assert.equal(shadowList.total, 1, 'exactly one shadow payment is stored');
-  assert.equal(shadowList.rows.length, 1, 'shadow payments list returns the single stored row');
-  assert.equal(shadowList.rows[0].providerReference, 'smoke-shadow-invoice-1', 'shadow providerReference is the Lago invoice lago_id');
-  assert.equal(shadowList.rows[0].amountMinor, 2500, 'shadow amountMinor is total_amount_cents mapped directly');
-  assert.equal(shadowList.rows[0].status, 'succeeded', 'shadow status is succeeded');
-  assert.equal(shadowList.rows[0].payerLabel, 'Smoke Payer', 'shadow payerLabel comes from invoice.customer.name');
-  assert.equal(shadowList.rows[0].organizationId, 'smoke-org-1', 'shadow organizationId comes from organization_id');
-  assert.equal(shadowList.rows[0].eventType, 'invoice.payment_succeeded', 'shadow eventType comes from webhook_type');
-  assert.equal(shadowList.rows[0].provider, 'lago', 'shadow provider is lago');
-  assert.equal(shadowList.rows[0].currency, 'KES', 'shadow currency is KES');
-  assert.equal(shadowList.rows[0].method, null, 'shadow method is never guessed when no clear payment method is present');
+  assert.equal(shadowList.total, 2, 'exactly two shadow payments are stored');
+  assert.equal(shadowList.rows.length, 2, 'shadow payments list returns both stored rows');
+  const blockedShadow = shadowList.rows.find(row => row.providerReference === 'smoke-shadow-invoice-1');
+  const promotableShadow = shadowList.rows.find(row => row.providerReference === 'smoke-shadow-invoice-2');
+  assert.ok(blockedShadow, 'the first successful invoice is stored as a shadow row');
+  assert.ok(promotableShadow, 'the second successful invoice is stored as a shadow row');
+  assert.equal(blockedShadow.amountMinor, 2500, 'shadow amountMinor is total_amount_cents mapped directly');
+  assert.equal(blockedShadow.status, 'succeeded', 'shadow status is succeeded');
+  assert.equal(blockedShadow.payerLabel, 'Smoke Payer', 'shadow payerLabel comes from invoice.customer.name');
+  assert.equal(blockedShadow.organizationId, 'smoke-org-1', 'shadow organizationId comes from organization_id');
+  assert.equal(blockedShadow.eventType, 'invoice.payment_succeeded', 'shadow eventType comes from webhook_type');
+  assert.equal(blockedShadow.provider, 'lago', 'shadow provider is lago');
+  assert.equal(blockedShadow.currency, 'KES', 'shadow currency is KES');
+  assert.equal(blockedShadow.method, null, 'shadow method is never guessed when no clear payment method is present, so this row is blocked from promotion');
+  assert.equal(blockedShadow.promotedAt, null, 'shadow rows start unpromoted');
+  assert.equal(blockedShadow.promotedPaymentId, null, 'shadow rows start with no promoted payment link');
+  assert.equal(promotableShadow.amountMinor, 3000, 'second shadow amountMinor is total_amount_cents mapped directly');
+  assert.equal(promotableShadow.status, 'succeeded', 'second shadow status is succeeded');
+  assert.equal(promotableShadow.payerLabel, 'Smoke Payer Two', 'second shadow payerLabel comes from invoice.customer.name');
+  assert.equal(promotableShadow.method, 'mpesa', 'second shadow method comes from invoice.payment_method');
+  assert.equal(promotableShadow.currency, 'KES', 'second shadow currency is KES');
+  assert.equal(promotableShadow.promotedAt, null, 'the promotable shadow row starts unpromoted');
+  assert.equal(promotableShadow.promotedPaymentId, null, 'the promotable shadow row starts with no promoted payment link');
   const publicAfterShadow = await (await fetch(`${apiBase}/payments`)).json();
   assert.equal(publicAfterShadow.length, 1, 'shadow processing creates no live payment row');
   assert.equal(publicAfterShadow[0].id, draft.id, 'the only public payment remains the local draft');
@@ -305,7 +335,81 @@ try {
   assert.equal(reprocessResponse.status, 200, 're-running admin shadow processing should succeed');
   assert.deepEqual(await reprocessResponse.json(), { claimed: 0, stored: 0, duplicates: 0, ignored: 0, errors: 0 }, 're-processing claims nothing and stores no duplicate');
   const shadowAfterReprocess = await (await fetch(`${apiBase}/admin/shadow-payments`, { headers: { authorization: `Bearer ${token}` } })).json();
-  assert.equal(shadowAfterReprocess.total, 1, 're-processing creates no duplicate shadow payment');
+  assert.equal(shadowAfterReprocess.total, 2, 're-processing creates no duplicate shadow payment');
+
+  // Shadow promotion: reconciliation (gated by the shadow processing
+  // flag) classifies the method-less first row as blocked and the
+  // mpesa second row as promotable. Promotion (gated by the separate
+  // promotion flag enabled above) copies only the promotable row into
+  // the live payments table as a succeeded, non-simulated payment
+  // keyed by its provider reference; it publishes no SSE event and
+  // the simulated-only UI filters it out. Promotion is idempotent.
+  const deniedReconciliation = await fetch(`${apiBase}/admin/shadow-payments/reconciliation`);
+  assert.equal(deniedReconciliation.status, 401, 'shadow reconciliation must deny a missing bearer');
+  const deniedPromote = await fetch(`${apiBase}/admin/shadow-payments/${promotableShadow.id}/promote`, { method: 'POST' });
+  assert.equal(deniedPromote.status, 401, 'shadow promotion must deny a missing bearer');
+  const reconciliationResponse = await fetch(`${apiBase}/admin/shadow-payments/reconciliation`, { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(reconciliationResponse.status, 200, 'admin bearer should authorize shadow reconciliation');
+  const reconciliation = await reconciliationResponse.json();
+  assert.equal(reconciliation.total, 2, 'reconciliation covers both shadow rows');
+  assert.equal(reconciliation.blocked, 1, 'the method-less shadow row is blocked');
+  assert.equal(reconciliation.promotable, 1, 'the mpesa shadow row is promotable');
+  assert.equal(reconciliation.promoted, 0, 'no shadow row is promoted yet');
+  assert.equal(reconciliation.matched, 0, 'no shadow row matches a live payment yet');
+  assert.equal(reconciliation.conflict, 0, 'no shadow row conflicts with a live payment');
+  assert.equal(reconciliation.rows.length, 2, 'reconciliation returns one safe row per shadow payment');
+  const blockedReconciliationRow = reconciliation.rows.find(row => row.providerReference === 'smoke-shadow-invoice-1');
+  const promotableReconciliationRow = reconciliation.rows.find(row => row.providerReference === 'smoke-shadow-invoice-2');
+  assert.ok(blockedReconciliationRow, 'reconciliation row for the blocked shadow exists');
+  assert.ok(promotableReconciliationRow, 'reconciliation row for the promotable shadow exists');
+  assert.equal(blockedReconciliationRow.category, 'blocked', 'reconciliation categorizes the method-less row as blocked');
+  assert.equal(promotableReconciliationRow.category, 'promotable', 'reconciliation categorizes the mpesa row as promotable');
+  assert.ok(!('payload' in blockedReconciliationRow) && !('payload' in promotableReconciliationRow), 'reconciliation rows expose no raw payload');
+  const blockedPromoteResponse = await fetch(`${apiBase}/admin/shadow-payments/${blockedShadow.id}/promote`, {
+    method: 'POST', headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(blockedPromoteResponse.status, 409, 'promoting the blocked (method-less) shadow row returns 409');
+  const missingPromoteResponse = await fetch(`${apiBase}/admin/shadow-payments/missing-smoke-shadow-id/promote`, {
+    method: 'POST', headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(missingPromoteResponse.status, 404, 'promoting a missing shadow row returns 404');
+  const promoteResponse = await fetch(`${apiBase}/admin/shadow-payments/${promotableShadow.id}/promote`, {
+    method: 'POST', headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(promoteResponse.status, 200, 'promoting the promotable shadow row should succeed');
+  const promotion = await promoteResponse.json();
+  assert.equal(promotion.shadowId, promotableShadow.id, 'promotion result identifies the shadow row');
+  assert.equal(promotion.providerReference, 'smoke-shadow-invoice-2', 'promotion result identifies the Lago invoice provider reference');
+  assert.ok(promotion.paymentId, 'promotion result identifies the new live payment');
+  const liveAfterPromotion = await (await fetch(`${apiBase}/payments`)).json();
+  assert.equal(liveAfterPromotion.length, 2, 'promotion adds exactly one live payment to the draft');
+  const promotedLivePayments = liveAfterPromotion.filter(payment => payment.isSimulated === false);
+  assert.equal(promotedLivePayments.length, 1, 'exactly one live payment is the non-simulated promoted (provider_reference) payment');
+  assert.equal(promotedLivePayments[0].id, promotion.paymentId, 'the promoted live payment is the payment returned by promotion');
+  assert.equal(promotedLivePayments[0].status, 'succeeded', 'the promoted live payment is succeeded');
+  assert.equal(promotedLivePayments[0].method, 'mpesa', 'the promoted live payment carries the shadow method');
+  assert.equal(promotedLivePayments[0].amountMinor, 3000, 'the promoted live payment carries the shadow amount');
+  const shadowAfterPromotion = await (await fetch(`${apiBase}/admin/shadow-payments`, { headers: { authorization: `Bearer ${token}` } })).json();
+  const promotedShadowRow = shadowAfterPromotion.rows.find(row => row.providerReference === 'smoke-shadow-invoice-2');
+  assert.ok(promotedShadowRow, 'the promoted shadow row remains listed');
+  assert.ok(promotedShadowRow.promotedAt, 'the promoted shadow row has promotedAt set');
+  assert.equal(promotedShadowRow.promotedPaymentId, promotion.paymentId, 'the promoted shadow row links to the live payment created for its provider reference');
+  const secondPromoteResponse = await fetch(`${apiBase}/admin/shadow-payments/${promotableShadow.id}/promote`, {
+    method: 'POST', headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(secondPromoteResponse.status, 200, 're-promoting an already promoted shadow row should succeed idempotently');
+  const secondPromotion = await secondPromoteResponse.json();
+  assert.equal(secondPromotion.paymentId, promotion.paymentId, 'second promotion returns the same live payment');
+  assert.deepEqual(secondPromotion, promotion, 'second promotion is idempotent');
+  const liveAfterSecondPromotion = await (await fetch(`${apiBase}/payments`)).json();
+  assert.equal(liveAfterSecondPromotion.length, 2, 'second promotion creates no additional live payment');
+  assert.equal(liveAfterSecondPromotion.filter(payment => payment.isSimulated === false).length, 1, 'exactly one promoted live payment remains after re-promotion');
+  const reconciliationAfterPromotionResponse = await fetch(`${apiBase}/admin/shadow-payments/reconciliation`, { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(reconciliationAfterPromotionResponse.status, 200, 'reconciliation after promotion should succeed');
+  const reconciliationAfterPromotion = await reconciliationAfterPromotionResponse.json();
+  assert.equal(reconciliationAfterPromotion.promoted, 1, 'the promoted shadow row now reconciles as promoted');
+  assert.equal(reconciliationAfterPromotion.promotable, 0, 'no shadow row remains promotable after promotion');
+  assert.equal(reconciliationAfterPromotion.blocked, 1, 'the method-less shadow row remains blocked after promotion');
 
   const htmlResponse = await waitFor(webBase, web);
   const html = await htmlResponse.text();
@@ -321,7 +425,7 @@ try {
   const apiSource = await readFile(path.join(root, 'apps/api/src/module.ts'), 'utf8');
   assert.doesNotMatch(apiSource, /fetch\s*\(|axios|mpesa\.com|paystack|lago\.io/i, 'API has no payment-provider network client/integration');
   assert.match(apiSource, /CONFETTI_V2_SANDBOX_SIMULATOR/, 'simulator is explicit opt-in only');
-  console.log('Smoke check passed: API boot, explicit memory test adapter, durable repository contract, pending→failed→succeeded sandbox lifecycle, real SSE payment-events endpoint (HTTP 200, text/event-stream, succeeded payment event), auth boundaries, signature-verified Lago webhook inbox (200 valid signed body match, duplicate via canonical payload with fresh X-Lago-Unique-Key ignored, key-order dedupe, whitespace-variant acceptance, 400 webhook-body-mismatch and malformed JSON, 401 invalid signature and non-jwt algorithm header, 400 missing raw body, admin stats), admin-triggered Lago shadow payments (one signed successful invoice event processed into the separate shadow table, counts asserted, inbox {total:5,pending:0}, shadow {total:1} with matching providerReference/amountMinor/status/payerLabel/organizationId/eventType, re-processing claims zero with no duplicate, no live payment created), no provider network integration, and built frontend.');
+  console.log('Smoke check passed: API boot, explicit memory test adapter, durable repository contract, pending→failed→succeeded sandbox lifecycle, real SSE payment-events endpoint (HTTP 200, text/event-stream, succeeded payment event), auth boundaries, signature-verified Lago webhook inbox (200 valid signed body match, duplicate via canonical payload with fresh X-Lago-Unique-Key ignored, key-order dedupe, whitespace-variant acceptance, 400 webhook-body-mismatch and malformed JSON, 401 invalid signature and non-jwt algorithm header, 400 missing raw body, admin stats), admin-triggered Lago shadow payments (two signed successful invoice events processed into the separate shadow table, counts asserted, inbox {total:6,pending:0}, shadow {total:2} with matching providerReference/amountMinor/status/payerLabel/organizationId/eventType, re-processing claims zero with no duplicate, processing creates no live payment) and flag-gated shadow promotion (reconciliation blocked:1 promotable:1, blocked promote 409, missing promote 404, promotable promote 200 into exactly one succeeded isSimulated=false live payment linked by provider reference, shadow promotedAt/promotedPaymentId set, second promote idempotent with no additional live payment), no provider network integration, and built frontend.');
 } catch (error) {
   console.error(error);
   if (api?.output) console.error('API output:\n' + api.output);
