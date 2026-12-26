@@ -5,6 +5,8 @@ import { MemoryShadowPaymentRepository } from '../src/payments/shadow.memory.rep
 import { PostgresShadowPaymentRepository } from '../src/payments/shadow.postgres.repository';
 import { mapLagoEventToShadowPayment } from '../src/payments/shadow-mapper';
 import { ShadowPaymentsService } from '../src/payments/shadow-payments.service';
+import { MemoryPaymentRepository } from '../src/payments/memory.repository';
+import { ShadowPromotionService } from '../src/payments/shadow-promotion.service';
 import { MemoryWebhookInboxRepository } from '../src/webhooks/memory.repository';
 import { PostgresWebhookInboxRepository } from '../src/webhooks/postgres.repository';
 
@@ -173,6 +175,233 @@ describe('Lago shadow mapper', () => {
     const explicitLower = mapLagoEventToShadowPayment(succeededEvent({ invoice: succeededInvoice({ currency: ' kes ' }) }));
     assert.equal(explicitLower.kind, 'mapped', 'explicit KES is accepted case-insensitively after trimming');
     assert.equal(explicitLower.candidate?.currency, 'KES');
+  });
+
+  it('maps a real payment.succeeded event, preferring payment status, amount, currency and object payment_method over the invoice', () => {
+    const result = mapLagoEventToShadowPayment({
+      webhook_type: 'payment.succeeded',
+      organization_id: 'org-1',
+      invoice: {
+        lago_id: 'inv-1',
+        payment_status: 'pending',
+        total_amount_cents: 9999,
+        currency: 'USD',
+        customer: { name: 'Alice Payer' },
+      },
+      payment: {
+        lago_id: 'pay-1',
+        lago_payable_id: 'inv-1',
+        payable_type: 'Invoice',
+        invoice_ids: ['inv-1'],
+        payment_status: 'succeeded',
+        amount_cents: 2500,
+        amount_currency: 'KES',
+        payment_method: {
+          payment_provider_code: 'safaricom',
+          payment_provider_name: 'M-Pesa',
+          payment_provider_type: 'mpesa',
+          provider_method_id: 'provider-method-1',
+        },
+      },
+    });
+    assert.equal(result.kind, 'mapped', 'payment.payment_status succeeded wins over invoice pending');
+    assert.equal(result.candidate?.providerReference, 'inv-1', 'invoice lago_id remains the provider reference when an invoice is present');
+    assert.equal(result.candidate?.status, 'succeeded');
+    assert.equal(result.candidate?.amountMinor, 2500, 'payment.amount_cents is the actual amount and wins over invoice.total_amount_cents');
+    assert.equal(result.candidate?.currency, 'KES', 'payment.amount_currency wins over invoice.currency');
+    assert.equal(result.candidate?.method, 'mpesa', 'object payment_method maps to mpesa via its provider fields');
+    assert.equal(result.candidate?.payerLabel, 'Alice Payer');
+    assert.equal(result.candidate?.eventType, 'payment.succeeded');
+  });
+
+  it('prefers payment status/amount_currency when they block, and ignores a present-but-invalid payment amount_cents instead of falling back to the invoice amount', () => {
+    const failedPayment = mapLagoEventToShadowPayment(succeededEvent({
+      payment: { payment_status: 'failed', amount_cents: 2500, amount_currency: 'KES' },
+    }));
+    assert.equal(failedPayment.kind, 'ignored', 'payment.payment_status wins over a succeeded invoice status');
+    assert.equal(failedPayment.reason, 'payment-not-succeeded');
+
+    const dollarPayment = mapLagoEventToShadowPayment(succeededEvent({
+      payment: { payment_status: 'succeeded', amount_cents: 2500, amount_currency: 'USD' },
+    }));
+    assert.equal(dollarPayment.kind, 'ignored', 'payment.amount_currency wins over invoice KES');
+    assert.equal(dollarPayment.reason, 'unsupported-currency');
+
+    for (const amountCents of [99, '2500', 2500.5]) {
+      const result = mapLagoEventToShadowPayment(succeededEvent({
+        payment: { payment_status: 'succeeded', amount_cents: amountCents, amount_currency: 'KES' },
+      }));
+      assert.equal(result.kind, 'ignored', `invalid payment amount_cents ${JSON.stringify(amountCents)} must not fall back to the invoice amount`);
+      assert.equal(result.reason, 'invalid-amount');
+      assert.equal(result.candidate, null);
+    }
+  });
+
+  it('ignores a payment.succeeded event with a present-but-invalid payment.amount_cents even when the invoice total is valid (no shadow)', () => {
+    for (const amountCents of [null, '2500', 0, 99, 2500.5, 100000001]) {
+      const result = mapLagoEventToShadowPayment({
+        webhook_type: 'payment.succeeded',
+        organization_id: 'org-1',
+        invoice: succeededInvoice(),
+        payment: {
+          payment_status: 'succeeded',
+          amount_cents: amountCents,
+          amount_currency: 'KES',
+        },
+      });
+      assert.equal(result.kind, 'ignored', `present-but-invalid payment.amount_cents ${JSON.stringify(amountCents)} must not fall back to the valid invoice total`);
+      assert.equal(result.reason, 'invalid-amount');
+      assert.equal(result.candidate, null, 'no shadow candidate is produced');
+      assert.equal(result.shadowPayment, null);
+    }
+
+    const fallback = mapLagoEventToShadowPayment({
+      webhook_type: 'payment.succeeded',
+      invoice: succeededInvoice(),
+      payment: { payment_status: 'succeeded', amount_currency: 'KES' },
+    });
+    assert.equal(fallback.kind, 'mapped', 'a payment without amount_cents may use invoice.total_amount_cents');
+    assert.equal(fallback.candidate?.amountMinor, 2500);
+  });
+
+  it('uses payment as the source via lago_payable_id when neither invoice nor payable exists, with payment amount/currency', () => {
+    const result = mapLagoEventToShadowPayment({
+      webhook_type: 'payment.succeeded',
+      organization_id: 'org-2',
+      payment: {
+        lago_id: 'pay-own-id-must-not-be-the-reference',
+        lago_payable_id: '  inv-from-payment-1  ',
+        payable_type: 'Invoice',
+        invoice_ids: ['inv-from-payment-1'],
+        payment_status: 'succeeded',
+        amount_cents: 3400,
+        amount_currency: ' kes ',
+        payment_method: {
+          payment_provider_code: 'stripe',
+          payment_provider_name: 'Stripe',
+          payment_provider_type: 'card',
+          provider_method_id: 'pm_123',
+        },
+      },
+    });
+    assert.equal(result.kind, 'mapped');
+    assert.equal(result.candidate?.providerReference, 'inv-from-payment-1', 'provider reference is the trimmed lago_payable_id, not the payment lago_id');
+    assert.equal(result.candidate?.amountMinor, 3400, 'amount comes from payment.amount_cents');
+    assert.equal(result.candidate?.currency, 'KES', 'currency comes from payment.amount_currency');
+    assert.equal(result.candidate?.method, 'card', 'an explicit card provider type maps to card');
+    assert.equal(result.candidate?.payerLabel, null);
+    assert.equal(result.candidate?.organizationId, 'org-2');
+    assert.equal(result.candidate?.eventType, 'payment.succeeded');
+
+    const absentPayableType = mapLagoEventToShadowPayment({
+      payment: {
+        lago_payable_id: 'inv-from-payment-2',
+        payment_status: 'paid',
+        amount_cents: 100,
+        amount_currency: 'KES',
+      },
+    });
+    assert.equal(absentPayableType.kind, 'mapped', 'an absent payable_type still allows payment as the source');
+    assert.equal(absentPayableType.candidate?.providerReference, 'inv-from-payment-2');
+
+    for (const payment of [
+      { lago_payable_id: 'inv-subscription', payable_type: 'Subscription', payment_status: 'succeeded', amount_cents: 3400, amount_currency: 'KES' },
+      { lago_payable_id: '   ', payable_type: 'Invoice', payment_status: 'succeeded', amount_cents: 3400, amount_currency: 'KES' },
+      { lago_payable_id: 123, payment_status: 'succeeded', amount_cents: 3400, amount_currency: 'KES' },
+    ]) {
+      const blocked = mapLagoEventToShadowPayment({ payment });
+      assert.equal(blocked.kind, 'ignored', `unusable payment source ${JSON.stringify(payment)} is ignored`);
+      assert.equal(blocked.reason, 'missing-invoice');
+    }
+  });
+
+  it('normalizes string payment methods (and object method/type fields) and leaves unknown strings null', () => {
+    const stringCases: Array<[string, string]> = [
+      ['mpesa', 'mpesa'],
+      ['MPESA', 'mpesa'],
+      ['m-pesa', 'mpesa'],
+      ['m_pesa', 'mpesa'],
+      [' M-Pesa ', 'mpesa'],
+      ['card', 'card'],
+      ['CARD', 'card'],
+      ['creditcard', 'card'],
+      ['credit_card', 'card'],
+      ['Credit Card', 'card'],
+      ['debitcard', 'card'],
+      ['debit-card', 'card'],
+    ];
+    for (const [raw, expected] of stringCases) {
+      const result = mapLagoEventToShadowPayment(succeededEvent({ invoice: succeededInvoice({ payment_method: raw }) }));
+      assert.equal(result.candidate?.method, expected, `string method ${JSON.stringify(raw)} normalizes to ${expected}`);
+    }
+    for (const raw of ['stripe', 'cash', 'unknown']) {
+      const result = mapLagoEventToShadowPayment(succeededEvent({ invoice: succeededInvoice({ payment_method: raw }) }));
+      assert.equal(result.candidate?.method, null, `unknown string method ${JSON.stringify(raw)} is never guessed`);
+    }
+
+    const objectMethod = mapLagoEventToShadowPayment(succeededEvent({
+      invoice: succeededInvoice({ payment_method: { method: 'm_pesa' } }),
+    }));
+    assert.equal(objectMethod.candidate?.method, 'mpesa', 'object method/type string fields are inspected');
+    const objectType = mapLagoEventToShadowPayment(succeededEvent({
+      payment: {
+        payment_status: 'succeeded',
+        amount_cents: 2500,
+        amount_currency: 'KES',
+        payment_method: { type: 'credit-card' },
+      },
+    }));
+    assert.equal(objectType.candidate?.method, 'card');
+  });
+
+  it('yields method null for an unknown provider payment_method object, so the shadow row is blocked from promotion', async () => {
+    const event = {
+      webhook_type: 'payment.succeeded',
+      organization_id: 'org-1',
+      invoice: succeededInvoice(),
+      payment: {
+        lago_payable_id: 'inv-1',
+        payable_type: 'Invoice',
+        invoice_ids: ['inv-1'],
+        payment_status: 'succeeded',
+        amount_cents: 2500,
+        amount_currency: 'KES',
+        payment_method: {
+          payment_provider_code: 'stripe',
+          payment_provider_name: 'Stripe',
+          payment_provider_type: 'unknown',
+          provider_method_id: 'pm_unknown',
+        },
+      },
+    };
+    const result = mapLagoEventToShadowPayment(event);
+    assert.equal(result.kind, 'mapped', 'the payment itself is still a valid succeeded shadow candidate');
+    assert.equal(result.candidate?.method, null, 'a stripe/unknown provider object is never guessed into a method');
+
+    const bareStripe = mapLagoEventToShadowPayment(succeededEvent({
+      payment: {
+        payment_status: 'succeeded',
+        amount_cents: 2500,
+        amount_currency: 'KES',
+        payment_method: { payment_provider_code: 'stripe', payment_provider_name: 'Stripe' },
+      },
+    }));
+    assert.equal(bareStripe.candidate?.method, null, 'stripe alone (no clear type) does not imply card');
+
+    const inbox = new MemoryWebhookInboxRepository();
+    const shadows = new MemoryShadowPaymentRepository();
+    const payments = new MemoryPaymentRepository();
+    const service = new ShadowPaymentsService(inbox, shadows);
+    await inbox.enqueue({ provider: 'lago', webhookType: 'payment.succeeded', payload: event });
+    assert.deepEqual(await service.processPending(), { claimed: 1, stored: 1, duplicates: 0, ignored: 0, errors: 0 });
+    const rows = await shadows.list(20);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].method, null);
+
+    const report = await new ShadowPromotionService(shadows, payments).reconcile();
+    assert.equal(report.blocked, 1, 'a null-method shadow row is blocked from promotion');
+    assert.equal(report.rows[0].category, 'blocked');
+    assert.equal(report.rows[0].reason, 'missing-method');
   });
 });
 
