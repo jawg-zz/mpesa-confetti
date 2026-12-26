@@ -9,7 +9,7 @@ const date = new Intl.DateTimeFormat('en-GB', { ...zone, dateStyle: 'medium' });
 const time = new Intl.DateTimeFormat('en-GB', { ...zone, timeStyle: 'short' });
 const size = 8;
 
-function usePayments() {
+function usePayments(onSuccess?: (batch: PaymentSummary[]) => void) {
   const [rows, setRows] = useState<PaymentSummary[]>([]);
   const [updated, setUpdated] = useState<Date>();
   const [error, setError] = useState(false);
@@ -33,14 +33,16 @@ function usePayments() {
         const data: PaymentSummary[] = await response.json();
         const simulated = data.filter(p => p.isSimulated === true);
         if (request.signal.aborted) throw new Error();
-        let count = 0;
+        const batch: PaymentSummary[] = [];
         for (const p of simulated) {
           if (p.status === 'succeeded' && !seen.has(p.id)) {
             seen.add(p.id);
-            count++;
+            batch.push(p);
           }
         }
-        if (initialized && count) setNotice({ text: `${count} new simulated payment${count === 1 ? '' : 's'} succeeded.` });
+        const count = batch.length;
+        if (initialized && count && onSuccess) onSuccess(batch.reverse());
+        if (initialized && count && !onSuccess) setNotice({ text: `${count} new simulated payment${count === 1 ? '' : 's'} succeeded.` });
         initialized = true;
         setRows(simulated);
         setUpdated(new Date());
@@ -63,7 +65,7 @@ function usePayments() {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', load);
     };
-  }, []);
+  }, [onSuccess]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(undefined), 4000);
@@ -111,7 +113,7 @@ export function Dashboard() {
     <header><div className="brand"><svg width="34" height="34" viewBox="-17 -17 34 34" aria-hidden="true">
       {Array.from({ length: 10 }, (_, i) => <rect key={i} x="-2.2" y="-16" width="4.4" height="11" rx="2" transform={`rotate(${36*i})`} fill={i % 3 ? 'currentColor' : '#d79c35'} />)}
     </svg>confetti</div><div className="sandbox"><b>Sandbox</b> Simulated only · No real money</div></header>
-    <div className="heading"><h1>Payments</h1><div className="sync">
+    <div className="heading"><h1>Payments</h1><a className="counterLink" href="/screen">Counter screen</a><div className="sync">
       {updated && <small>{error ? 'Last synced' : 'Updated'} {time.format(updated)} EAT</small>}
       <button disabled={busy} onClick={() => refresh.current()}><Icon name="refresh"/>Refresh</button>
     </div></div>
@@ -150,4 +152,114 @@ export function Dashboard() {
       </footer>}
     </section>
   </main>;
+}
+
+function Orbit({ paid }: { paid: boolean }) {
+  return <svg className="orbit" viewBox="-150 -150 300 300" aria-hidden="true" fill="none" stroke="currentColor">
+    <defs><linearGradient id="sealGold" x2="1" y2="1">
+      <stop stopColor="#fff3bd"/><stop offset=".55" stopColor="#fac96c"/><stop offset="1" stopColor="#cb8932"/>
+    </linearGradient></defs>
+    <circle r="133" strokeDasharray="1 6" opacity=".65"/>
+    <g className="orbitSpin">
+      {Array.from({length: 12}, (_, i) => <g key={i} transform={`rotate(${15*i})`}>
+        <ellipse rx="116" ry="116" opacity={paid ? .13 : .39}/>
+        {i%3===0 && <circle cx="116" r="4" fill="#ffdc8f"/>}
+      </g>)}
+      <path fill="#ffdc8f" d="M0-145Q1-132 12-132Q1-131 0-119Q-1-131-12-132Q-1-132 0-145"/>
+    </g>
+    <g className="orbitCore">
+      <circle r="91" fill="url(#sealGold)" strokeWidth="3"/>
+      <circle r="83" stroke="#80591e" opacity=".55"/>
+      {paid ? <path className="orbitTick" d="M-38 1L-10 29L41-26" stroke="#073a30" strokeWidth="13" strokeLinecap="round" strokeLinejoin="round"/>
+        : Array.from({length:10}, (_,i) => <rect key={i} transform={`rotate(${36*i})`} x="-7" y="-53" width="14" height="37" rx="7" stroke="none" fill="#073a30"/>)}
+    </g>
+  </svg>;
+}
+
+function useFullscreen() {
+  const [full, setFull] = useState(!!document.fullscreenElement);
+  const [failed, fail] = useState(false);
+  useEffect(() => {
+    const sync = () => setFull(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', sync);
+    return () => document.removeEventListener('fullscreenchange', sync);
+  }, []);
+  async function toggle() {
+    fail(false);
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch { fail(true); }
+  }
+  return document.fullscreenEnabled && <>
+    <button onClick={toggle}>{full ? 'Exit fullscreen' : 'Fullscreen'}</button>
+    {failed && <span role="status">Fullscreen unavailable</span>}
+  </>;
+}
+
+const sample = { amountMinor: 125000, method: 'mpesa', id: 'SAMPLE', payerLabel: null } as const;
+const amount = (p: Pick<PaymentSummary, 'amountMinor'>) => money.format(p.amountMinor / 100);
+
+export function Counter() {
+  const [queue, enqueue] = useState<PaymentSummary[]>([]);
+  const [preview, previewing] = useState(false);
+  const receive = useRef((batch: PaymentSummary[]) => {
+    previewing(false);
+    enqueue(q => [...q, ...batch]);
+  }).current;
+  const { rows, updated, error, busy, refresh } = usePayments(receive);
+  const current = preview ? sample : queue[0];
+  useEffect(() => {
+    if (!current) return;
+    const timer = setTimeout(() => {
+      if (current === sample) previewing(false);
+      else enqueue(q => q.slice(1));
+    }, 7000);
+    return () => clearTimeout(timer);
+  }, [current]);
+  const recent = rows.filter(p => p.status === 'succeeded')
+    .sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0,4);
+  const fullscreen = useFullscreen();
+  return <div className="counter">
+    <div className="ctBar">
+      <div className="ctLogo">✳ confetti</div>
+      <strong>Sandbox · Simulated only · No real money</strong>
+      <nav><a href="/">Dashboard</a>{fullscreen}</nav>
+    </div>
+    <div className="ctBody">
+      <div className="ctStage">
+        <Orbit paid={!!current}/>
+        <div aria-live="polite" aria-atomic="true" className="ctMessage">
+          <div key={current?.id}>
+          {current ? <>
+            <b>{preview ? 'Preview sample' : 'Payment successful'}</b>
+            <h1 style={{fontSize:`min(15cqw, ${150/amount(current).length}cqw, 15vh)`}}><small>KES</small> {amount(current)}</h1>
+            <div>{methods[current.method]} · Ref {current.id.slice(-6)}</div>
+            {current.payerLabel && <div className="ctPayer">From {current.payerLabel}</div>}
+          </> : <>
+            <b>Counter screen</b>
+            <h1>{error ? 'Connection lost' : updated ? 'Waiting for payment' : 'Connecting…'}</h1>
+            <div>{error ? 'Updates paused' : 'Simulated payments appear here'}</div>
+          </>}
+        </div>
+        </div>
+        <button disabled={!!current} onClick={() => previewing(true)}><span aria-hidden="true">▷</span> Preview</button>
+      </div>
+      <aside>
+        <h2>Recent successes</h2>
+        <div className="ctConnection" role="status">
+          {error ? <><span>Offline · {updated ? `Last sync ${time.format(updated)} EAT` : 'Load failed'}</span>
+            <button disabled={busy} onClick={() => refresh.current()}>Retry</button></>
+            : updated ? '● Connected' : 'Loading payments…'}
+        </div>
+        {recent.map(p => <div className="ctRow" key={p.id}>
+          <strong>KES {amount(p)}</strong>
+          <div><Icon name={p.method}/> {methods[p.method]} · {p.id.slice(-6)}
+            <time>{time.format(new Date(p.createdAt))} EAT</time></div>
+          {p.payerLabel && <div className="ctPayer">From {p.payerLabel}</div>}
+        </div>)}
+        {updated && !recent.length && <div className="ctRow">No successful payments yet.</div>}
+      </aside>
+    </div>
+  </div>;
 }

@@ -1,0 +1,70 @@
+.heading .counterLink{color:inherit;font-weight:bold;margin-right:auto}
+.counter{
+  --gold:#ffda8c;--line:#e1ffed26;
+  min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;
+  padding:0 4vw 4vh;background:radial-gradient(ellipse at 33% 38%,#125449,transparent 56%),#042621;
+  color:#fff9e9;font-size:clamp(14px,1.19vw,21px)
+}
+.ctBar,.ctBar nav,.ctConnection,.ctRow div{display:flex;align-items:center;gap:1em}
+.ctBar{position:sticky;top:0;z-index:5;justify-content:space-between;flex-wrap:wrap;padding:2.5vh 4vw;margin-inline:-4vw;border-bottom:1px solid var(--line);background:#042621eb;backdrop-filter:blur(12px)}
+.ctLogo{font-size:1.6em;font-weight:800;letter-spacing:-.06em}
+.ctBar strong{background:var(--gold);color:#243627;padding:.65em 1em;border-radius:2em;text-align:center}
+.counter a{color:inherit;text-underline-offset:4px}
+.ctBar nav a{display:inline-flex;align-items:center;min-height:44px}
+.counter button{min-height:44px;background:#ffffff09;border:1px solid #ffffff47;color:inherit;font-size:14px;border-radius:30px}
+.counter button:enabled:hover{background:#ffffff20;border-color:var(--gold)}
+.counter :focus-visible{outline-color:var(--gold)}
+.ctBody{display:grid;grid-template-columns:minmax(0,1fr) max(320px,29%);flex:1;padding-top:4vh;gap:2vw}
+.ctStage{container-type:inline-size;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:3vh}
+.orbit{width:min(41cqw,39vh);color:var(--gold);filter:drop-shadow(0 0 18px #ffce6126)}
+.orbitCore{transform:scale(.28)}
+.ctStage:has(.orbitTick) .orbitCore{transform:scale(1)}
+.orbitSpin ellipse{transform:scaleY(.56)}
+.ctStage:has(.orbitTick) .orbitSpin ellipse{transform:scaleY(1)}
+.ctMessage{color:#c2dcd1;font-size:1.17em;min-height:9em}
+.ctMessage b{color:var(--gold);text-transform:uppercase;letter-spacing:.18em;font-size:.85em}
+.ctMessage h1{font-size:min(8.9cqw,9vh);color:#fff9e9;line-height:1.1;margin:2vh 0}
+.ctMessage small{font-size:.42em;color:var(--gold);letter-spacing:0}
+.ctPayer{margin-top:.45em;color:#fff9e9;font-weight:600;overflow-wrap:anywhere}
+.ctRow>.ctPayer{display:block;font-size:1em}
+.ctStage button{padding-inline:22px}
+.counter aside{align-self:center;background:#011b1873;border:1px solid var(--line);border-radius:24px;padding:clamp(18px,2vw,40px)}
+.counter h2{font-size:1.55em}
+.ctConnection{color:#88e1bc;font-size:.9em;margin:1em 0 1.6em}
+.ctConnection:has(button){color:#ffbd98;flex-wrap:wrap}
+.ctRow{padding:clamp(15px,2.7vh,34px) 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.ctRow strong{font-size:1.35em;letter-spacing:-.035em}
+.ctRow div{margin-top:.6em;gap:.45em;color:#c2dcd1;font-size:.9em}
+.ctRow svg{color:var(--gold)}
+.ctRow time{margin-left:auto;color:inherit;font-size:inherit}
+@media(prefers-reduced-motion:no-preference){
+  .orbitSpin{animation:ctTurn 48s linear infinite}
+  .orbitSpin ellipse{transition:transform .6s,opacity .6s}
+  .orbitCore{transition:transform .65s cubic-bezier(.2,.85,.34,1.28)}
+  .orbitTick{stroke-dasharray:120;animation:ctDraw .45s .25s both}
+  @keyframes ctTurn{to{transform:rotate(360deg)}}
+  @keyframes ctDraw{from{stroke-dashoffset:120}}
+}
+@media(max-width:920px){
+  .ctBar{gap:12px}
+  .ctBody{grid-template-columns:100%;gap:32px}
+  .orbit{width:min(55cqw,31vh)}
+  .ctMessage{min-height:0}
+}
+@media(max-width:650px){
+  .ctBar strong{order:1;width:100%}
+  .ctBar nav{gap:.5em}
+}
+@media(max-width:470px){
+  .ctBar{justify-content:space-between;gap:8px;padding-block:10px}
+  .ctLogo{font-size:1.4em}
+  .ctBar nav{gap:.4em}
+  .ctBar nav a{font-size:13px}
+  .ctBar nav button{font-size:12px;padding-inline:10px}
+  .ctBar strong{font-size:clamp(10px,3.45vw,12px);line-height:1.35;white-space:nowrap;padding:.5em 6px}
+}
+@media(max-width:650px){
+  .heading:has(.counterLink){flex-wrap:wrap;gap:10px}
+  .heading .counterLink{order:1;width:100%}
+}
+@media(prefers-reduced-motion:no-preference){.ctMessage>div{animation:ctReveal .35s ease-out}@keyframes ctReveal{from{opacity:.4;transform:translateY(6px)}}}
