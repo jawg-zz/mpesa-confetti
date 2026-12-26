@@ -3,7 +3,7 @@ import { MAX_PROCESSING_ATTEMPTS, type WebhookInboxRepository } from '../webhook
 import type { PaymentEvents } from './events';
 import { mapLagoEvent } from './shadow-mapper';
 import { isRawMpesaPayerName, maskEmail, maskPhone, normalizeEmail, normalizeMpesaPhone } from './lago-gateway.client';
-import type { PaymentRepository } from './repository';
+import { normalizeLivePaymentCreatedAt, type PaymentRepository } from './repository';
 
 export interface LivePaymentProcessResult {
   claimed: number;
@@ -23,6 +23,21 @@ function errorMessage(error: unknown): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Provider invoice time from a verified event payload; first valid source wins, invalid/future/absurd values are ignored. */
+function createdAtFromPayload(payload: unknown): string | undefined {
+  if (!isRecord(payload)) return undefined;
+  const candidates: unknown[] = [
+    isRecord(payload.invoice) ? payload.invoice.created_at : undefined,
+    isRecord(payload.payment) && isRecord(payload.payment.payable) ? payload.payment.payable.created_at : undefined,
+    isRecord(payload.payment) ? payload.payment.created_at : undefined,
+  ];
+  for (const candidate of candidates) {
+    const normalized = normalizeLivePaymentCreatedAt(candidate);
+    if (normalized !== undefined) return normalized;
+  }
+  return undefined;
 }
 
 /** Masked payer label from a verified event when the mapper found no name. */
@@ -105,12 +120,14 @@ export class LivePaymentProcessor {
         const method = candidate.method === 'card' ? 'card' : 'mpesa';
         const candidateLabel = candidate.payerLabel && !isRawMpesaPayerName(candidate.payerLabel) ? candidate.payerLabel : null;
         const payerLabel = candidateLabel ?? payerLabelFromPayload(row.payload);
+        const createdAt = createdAtFromPayload(row.payload);
         const upserted = await this.payments.upsertLivePayment({
           providerReference: candidate.providerReference,
           method,
           amountMinor: candidate.amountMinor,
           status: 'succeeded',
           payerLabel,
+          ...(createdAt !== undefined ? { createdAt } : {}),
         });
         if (upserted.created || upserted.changed) {
           this.publish(upserted.payment);

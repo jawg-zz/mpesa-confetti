@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { CreatePaymentRequest, PaymentStatus, PaymentSummary } from '@confetti/contracts';
 import { canTransitionPaymentStatus } from '@confetti/contracts';
-import type { CreateLivePendingInput, InsertPromotedPaymentInput, PaymentRepository, UpsertLivePaymentInput } from './repository';
+import { normalizeLivePaymentCreatedAt, type CreateLivePendingInput, type InsertPromotedPaymentInput, type PaymentRepository, type UpsertLivePaymentInput } from './repository';
 
 /** Explicit local/test adapter. It is not durable and must never be used for staging deployment. */
 export class MemoryPaymentRepository implements PaymentRepository {
@@ -46,16 +46,27 @@ export class MemoryPaymentRepository implements PaymentRepository {
     // and never duplicate by provider_reference.
     const existingId = this.byProviderReference.get(input.providerReference);
     const existing = existingId ? this.rows.get(existingId) ?? null : null;
+    const providedCreatedAt = normalizeLivePaymentCreatedAt(input.createdAt);
     if (!existing) {
-      const item: PaymentSummary = { id: randomUUID(), status: input.status, method: input.method, amountMinor: input.amountMinor, currency: 'KES', payerLabel: input.payerLabel ?? null, isSimulated: false, createdAt: new Date().toISOString() };
+      const item: PaymentSummary = { id: randomUUID(), status: input.status, method: input.method, amountMinor: input.amountMinor, currency: 'KES', payerLabel: input.payerLabel ?? null, isSimulated: false, createdAt: providedCreatedAt ?? new Date().toISOString() };
       this.rows.set(item.id, item);
       this.byProviderReference.set(input.providerReference, item.id);
       return { payment: item, created: true, changed: true };
     }
-    if (!canTransitionPaymentStatus(existing.status, input.status) || existing.status === input.status) {
+    const statusChanged = existing.status !== input.status && canTransitionPaymentStatus(existing.status, input.status);
+    // A provider timestamp only ever moves created_at backwards (the
+    // earlier of existing vs provided), so a later reconcile corrects
+    // wrongly-imported history without moving a legitimately earlier
+    // pending row forward.
+    const createdAtChanged = providedCreatedAt !== undefined && Date.parse(providedCreatedAt) < Date.parse(existing.createdAt);
+    if (!statusChanged && !createdAtChanged) {
       return { payment: existing, created: false, changed: false };
     }
-    const updated: PaymentSummary = { ...existing, status: input.status };
+    const updated: PaymentSummary = {
+      ...existing,
+      ...(statusChanged ? { status: input.status } : {}),
+      ...(createdAtChanged ? { createdAt: providedCreatedAt } : {}),
+    };
     this.rows.set(existing.id, updated);
     return { payment: updated, created: false, changed: true };
   }

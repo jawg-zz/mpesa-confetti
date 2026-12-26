@@ -22,7 +22,27 @@ export interface UpsertLivePaymentInput {
   amountMinor: number;
   status: 'succeeded' | 'failed';
   payerLabel?: string | null;
+  /** Provider-side (e.g. Lago invoice) creation time as an ISO datetime. */
+  createdAt?: string;
 }
+
+const LIVE_PAYMENT_CREATED_AT_MIN_MS = Date.UTC(2000, 0, 1);
+
+/**
+ * Validate a provider-supplied createdAt: must be a parseable date
+ * string, not in the future, and not absurdly old. Returns the
+ * normalized ISO string, or undefined when absent/invalid (callers
+ * then keep the existing/default timestamp behavior).
+ */
+export function normalizeLivePaymentCreatedAt(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.trim() === '') return undefined;
+  const ms = Date.parse(value.trim());
+  if (!Number.isFinite(ms)) return undefined;
+  if (ms < LIVE_PAYMENT_CREATED_AT_MIN_MS || ms > Date.now()) return undefined;
+  return new Date(ms).toISOString();
+}
+
+export const validLivePaymentCreatedAt = normalizeLivePaymentCreatedAt;
 
 export interface UpsertLivePaymentResult {
   payment: PaymentSummary;

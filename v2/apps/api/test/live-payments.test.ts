@@ -14,6 +14,8 @@ import {
 } from '../src/payments/live-payment.worker';
 import type { PaymentEvents } from '../src/payments/events';
 
+const isoDaysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+
 function capturingEvents() {
   const published: Array<{ id: string; status: string }> = [];
   const events = {
@@ -90,6 +92,58 @@ describe('live payment repository upserts (memory)', () => {
     assert.equal(failed.payment.status, 'failed');
     assert.equal((await repository.list()).length, 2);
   });
+
+  it('uses provided createdAt on insert and takes the earliest on conflict', async () => {
+    const repository = new MemoryPaymentRepository();
+    const earlier = isoDaysAgo(11);
+    const later = isoDaysAgo(2);
+    const inserted = await repository.upsertLivePayment({ providerReference: 'inv-date', method: 'mpesa', amountMinor: 5000, status: 'succeeded', payerLabel: null, createdAt: later });
+    assert.equal(inserted.created, true);
+    assert.equal(inserted.payment.createdAt, later);
+
+    // Same status, earlier provided date: date-only correction counts as changed.
+    const corrected = await repository.upsertLivePayment({ providerReference: 'inv-date', method: 'mpesa', amountMinor: 5000, status: 'succeeded', payerLabel: null, createdAt: earlier });
+    assert.equal(corrected.created, false);
+    assert.equal(corrected.changed, true);
+    assert.equal(corrected.payment.createdAt, earlier);
+
+    // A later provided date never moves created_at forward.
+    const laterAgain = await repository.upsertLivePayment({ providerReference: 'inv-date', method: 'mpesa', amountMinor: 5000, status: 'succeeded', payerLabel: null, createdAt: later });
+    assert.equal(laterAgain.changed, false);
+    assert.equal(laterAgain.payment.createdAt, earlier);
+
+    // Omitted createdAt keeps existing behavior (no date change).
+    const omitted = await repository.upsertLivePayment({ providerReference: 'inv-date', method: 'mpesa', amountMinor: 5000, status: 'succeeded', payerLabel: null });
+    assert.equal(omitted.changed, false);
+    assert.equal(omitted.payment.createdAt, earlier);
+  });
+
+  it('never moves a legitimately earlier pending row forward, but applies an earlier provider date', async () => {
+    const repository = new MemoryPaymentRepository();
+    const pending = await repository.createLivePending({ providerReference: 'inv-pending-date', method: 'card', amountMinor: 5000, payerLabel: null });
+    // Invoice created (provider time) before the pending row was initiated in this process: earlier-of applies it.
+    const earlier = isoDaysAgo(9);
+    const transitioned = await repository.upsertLivePayment({ providerReference: 'inv-pending-date', method: 'card', amountMinor: 5000, status: 'succeeded', payerLabel: null, createdAt: earlier });
+    assert.equal(transitioned.changed, true);
+    assert.equal(transitioned.payment.status, 'succeeded');
+    assert.equal(transitioned.payment.createdAt, earlier);
+    assert.ok(Date.parse(earlier) < Date.parse(pending.createdAt));
+    // A later provider date never moves created_at forward again.
+    const later = isoDaysAgo(2);
+    const laterAgain = await repository.upsertLivePayment({ providerReference: 'inv-pending-date', method: 'card', amountMinor: 5000, status: 'succeeded', payerLabel: null, createdAt: later });
+    assert.equal(laterAgain.changed, false);
+    assert.equal(laterAgain.payment.createdAt, earlier, 'later provider date does not move the row forward');
+  });
+
+  it('ignores invalid/future/absurd createdAt values and falls back to now on insert', async () => {
+    const repository = new MemoryPaymentRepository();
+    for (const [ref, bad] of [['inv-bad-date', 'not-a-date'], ['inv-future-date', new Date(Date.now() + 86_400_000).toISOString()], ['inv-absurd-date', '1970-01-01T00:00:00.000Z']] as const) {
+      const before = Date.now();
+      const inserted = await repository.upsertLivePayment({ providerReference: ref, method: 'mpesa', amountMinor: 1000, status: 'succeeded', payerLabel: null, createdAt: bad });
+      const ms = Date.parse(inserted.payment.createdAt);
+      assert.ok(ms >= before && ms <= Date.now(), `${ref}: invalid createdAt falls back to now, got ${inserted.payment.createdAt}`);
+    }
+  });
 });
 
 describe('live payment repository upserts (PostgreSQL parameterization)', () => {
@@ -104,7 +158,7 @@ describe('live payment repository upserts (PostgreSQL parameterization)', () => 
           stored = {
             id: values?.[0], status: values?.[1], method: values?.[2], amount_minor: values?.[3],
             payer_label: values?.[5], is_simulated: values?.[6], provider_reference: values?.[7],
-            created_at: new Date().toISOString(),
+            created_at: typeof values?.[8] === 'string' ? values[8] : new Date().toISOString(),
           };
           return { rows: [stored], rowCount: 1 };
         }
@@ -114,6 +168,9 @@ describe('live payment repository upserts (PostgreSQL parameterization)', () => 
         if (sql.startsWith('UPDATE confetti_v2.payments')) {
           if (stored && stored.id === values?.[0] && stored.status === values?.[2]) {
             stored = { ...stored, status: values?.[1] };
+            if (sql.includes('LEAST(created_at') && typeof values?.[3] === 'string') {
+              stored = { ...stored, created_at: Date.parse(values[3]) < Date.parse(String(stored.created_at)) ? values[3] : stored.created_at };
+            }
             return { rows: [stored], rowCount: 1 };
           }
           return { rows: [], rowCount: 0 };
@@ -144,6 +201,59 @@ describe('live payment repository upserts (PostgreSQL parameterization)', () => 
     assert.equal(regressed.payment.status, 'succeeded');
 
     assert.ok(calls.every((call) => !call.sql.includes('inv-pg-1') && !call.sql.includes(pending.id)), 'values are bound parameters, never interpolated');
+  });
+
+  it('binds provided createdAt on insert and applies the earlier-of rule on conflict', async () => {
+    const calls: Array<{ sql: string; values?: unknown[] }> = [];
+    let stored: Record<string, unknown> | null = null;
+    const fakePool = {
+      query: async (sql: string, values?: unknown[]) => {
+        calls.push({ sql, values });
+        if (sql.includes('INSERT INTO confetti_v2.payments')) {
+          if (stored) return { rows: [], rowCount: 0 };
+          stored = {
+            id: values?.[0], status: values?.[1], method: values?.[2], amount_minor: values?.[3],
+            payer_label: values?.[5], is_simulated: values?.[6], provider_reference: values?.[7],
+            created_at: typeof values?.[8] === 'string' ? values[8] : new Date().toISOString(),
+          };
+          return { rows: [stored], rowCount: 1 };
+        }
+        if (sql.includes('FROM confetti_v2.payments') && sql.includes('provider_reference=$1')) {
+          return stored && values?.[0] === stored.provider_reference ? { rows: [stored], rowCount: 1 } : { rows: [], rowCount: 0 };
+        }
+        if (sql.startsWith('UPDATE confetti_v2.payments')) {
+          if (stored && stored.id === values?.[0] && stored.status === values?.[2]) {
+            stored = { ...stored, status: values?.[1] };
+            if (sql.includes('LEAST(created_at') && typeof values?.[3] === 'string') {
+              stored = { ...stored, created_at: Date.parse(values[3]) < Date.parse(String(stored.created_at)) ? values[3] : stored.created_at };
+            }
+            return { rows: [stored], rowCount: 1 };
+          }
+          return { rows: [], rowCount: 0 };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+    } as never;
+    const repository = new PostgresPaymentRepository(fakePool);
+    const later = isoDaysAgo(2);
+    const earlier = isoDaysAgo(11);
+
+    const inserted = await repository.upsertLivePayment({ providerReference: 'inv-pg-date', method: 'mpesa', amountMinor: 5000, status: 'succeeded', payerLabel: 'Payer', createdAt: later });
+    assert.equal(inserted.created, true);
+    assert.equal(inserted.payment.createdAt, later);
+    assert.match(calls[0].sql, /created_at\)\s*VALUES \(\$1,\$2,\$3,\$4,\$5,\$6,\$7,\$8,\$9::timestamptz\)/);
+    assert.equal(calls[0].values?.[8], later);
+    assert.ok(!calls[0].sql.includes(later), 'createdAt is a bound parameter, never interpolated');
+
+    const corrected = await repository.upsertLivePayment({ providerReference: 'inv-pg-date', method: 'mpesa', amountMinor: 5000, status: 'succeeded', payerLabel: 'Payer', createdAt: earlier });
+    assert.equal(corrected.changed, true, 'date-only correction counts as changed');
+    assert.equal(corrected.payment.createdAt, earlier);
+    assert.match(calls.at(-1)?.sql ?? '', /created_at=LEAST\(created_at,\$4::timestamptz\)/);
+    assert.deepEqual(calls.at(-1)?.values?.[3], earlier);
+
+    const laterAgain = await repository.upsertLivePayment({ providerReference: 'inv-pg-date', method: 'mpesa', amountMinor: 5000, status: 'succeeded', payerLabel: 'Payer', createdAt: later });
+    assert.equal(laterAgain.changed, false, 'later provided date never moves created_at forward');
+    assert.equal(laterAgain.payment.createdAt, earlier);
   });
 });
 
@@ -247,6 +357,60 @@ describe('LivePaymentProcessor', () => {
     assert.equal((await payments.list()).length, 0);
     assert.equal(published.length, 0);
     assert.deepEqual(await inbox.stats(), { total: 3, pending: 0 });
+  });
+
+  it('passes the invoice created_at from the verified payload to the live row', async () => {
+    const { inbox } = recordingInbox();
+    const payments = new MemoryPaymentRepository();
+    const { events, published } = capturingEvents();
+    const processor = new LivePaymentProcessor(inbox, payments, events);
+    const createdAt = isoDaysAgo(7);
+    await inbox.enqueue({ provider: 'lago', webhookType: 'invoice.payment_succeeded', payload: succeededEvent({}, { lago_id: 'inv-payload-date', created_at: createdAt }) });
+    const counts = await processor.processPending(20);
+    assert.equal(counts.created, 1);
+    assert.equal((await payments.findByProviderReference('inv-payload-date'))?.createdAt, createdAt);
+    assert.equal(published.length, 1);
+  });
+
+  it('falls back to payment.payable.created_at / payment.created_at when invoice created_at is invalid', async () => {
+    const { inbox } = recordingInbox();
+    const payments = new MemoryPaymentRepository();
+    const { events } = capturingEvents();
+    const processor = new LivePaymentProcessor(inbox, payments, events);
+    const payableDate = isoDaysAgo(5);
+    await inbox.enqueue({
+      provider: 'lago', webhookType: 'invoice.payment_succeeded',
+      payload: succeededEvent({ payment: { payable: { created_at: payableDate } } }, { lago_id: 'inv-payable-date', created_at: 'not-a-date' }),
+    });
+    const paymentDate = isoDaysAgo(3);
+    await inbox.enqueue({
+      provider: 'lago', webhookType: 'invoice.payment_succeeded',
+      payload: succeededEvent({ payment: { created_at: paymentDate } }, { lago_id: 'inv-payment-date', created_at: new Date(Date.now() + 86_400_000).toISOString() }),
+    });
+    await processor.processPending(20);
+    assert.equal((await payments.findByProviderReference('inv-payable-date'))?.createdAt, payableDate);
+    assert.equal((await payments.findByProviderReference('inv-payment-date'))?.createdAt, paymentDate);
+  });
+
+  it('publishes SSE when only created_at is corrected by a later event', async () => {
+    const { inbox, results } = recordingInbox();
+    const payments = new MemoryPaymentRepository();
+    const { events, published } = capturingEvents();
+    const processor = new LivePaymentProcessor(inbox, payments, events);
+    await inbox.enqueue({ provider: 'lago', webhookType: 'invoice.payment_succeeded', payload: succeededEvent({}, { lago_id: 'inv-correct-date' }) });
+    await processor.processPending(20);
+    assert.equal(published.length, 1);
+    const importedAt = (await payments.findByProviderReference('inv-correct-date'))?.createdAt;
+    const earlier = isoDaysAgo(10);
+    await inbox.enqueue({ provider: 'lago', webhookType: 'invoice.payment_succeeded', payload: succeededEvent({}, { lago_id: 'inv-correct-date', created_at: earlier }) });
+    const counts = await processor.processPending(20);
+    assert.equal(counts.created, 1, 'date-only correction is treated as changed/created for SSE purpose');
+    assert.equal(counts.duplicates, 0);
+    assert.deepEqual(results, ['live-payment-created', 'live-payment-created']);
+    assert.equal((await payments.findByProviderReference('inv-correct-date'))?.createdAt, earlier);
+    assert.notEqual(importedAt, earlier);
+    assert.equal(published.length, 2, 'SSE fires again when only created_at was corrected');
+    assert.equal((await payments.list()).length, 1);
   });
 });
 
@@ -376,5 +540,60 @@ describe('LiveReconcileWorker', () => {
     await enabled.tick();
     assert.ok(calls() >= 1);
     await enabled.onModuleDestroy();
+  });
+
+  it('passes invoice created_at (paid_at fallback) and ignores invalid/future/absurd values', async () => {
+    const payments = new MemoryPaymentRepository();
+    const { events, published } = capturingEvents();
+    const historical = isoDaysAgo(11);
+    const paidOnly = isoDaysAgo(4);
+    let listed: unknown[] = [
+      { lago_id: 'inv-hist', status: 'paid', total_amount_cents: 5000, currency: 'KES', payment_method: 'mpesa', created_at: historical, customer: { name: 'Hist Payer' } },
+      { lago_id: 'inv-paidat', status: 'paid', total_amount_cents: 6000, currency: 'KES', payment_method: 'mpesa', created_at: 'bogus', paid_at: paidOnly },
+      { lago_id: 'inv-baddate', status: 'paid', total_amount_cents: 7000, currency: 'KES', payment_method: 'mpesa', created_at: 'not-a-date' },
+      { lago_id: 'inv-futuredate', status: 'paid', total_amount_cents: 8000, currency: 'KES', payment_method: 'mpesa', created_at: new Date(Date.now() + 86_400_000).toISOString() },
+      { lago_id: 'inv-absurddate', status: 'paid', total_amount_cents: 9000, currency: 'KES', payment_method: 'mpesa', created_at: '1970-01-01T00:00:00.000Z' },
+    ];
+    const gateway = { listInvoices: async () => listed } as never;
+    const worker = new LiveReconcileWorker(payments, events, gateway, {
+      env: { CONFETTI_V2_REAL_PAYMENTS: 'true', CONFETTI_V2_STORAGE: 'postgres' },
+    });
+    const before = Date.now();
+    const first = await worker.reconcileNow();
+    assert.equal(first.created, 5);
+    assert.equal((await payments.findByProviderReference('inv-hist'))?.createdAt, historical, 'historical invoice keeps its Lago created_at, not import time');
+    assert.equal((await payments.findByProviderReference('inv-paidat'))?.createdAt, paidOnly, 'paid_at is the fallback when created_at is invalid');
+    for (const ref of ['inv-baddate', 'inv-futuredate', 'inv-absurddate']) {
+      const row = await payments.findByProviderReference(ref);
+      const ms = Date.parse(row?.createdAt ?? '');
+      assert.ok(row && ms >= before && ms <= Date.now(), `${ref}: invalid/future/absurd created_at ignored, row timestamped at import`);
+    }
+    assert.equal(published.length, 5);
+
+    // A wrongly-imported row (import-time created_at) is corrected to the earlier invoice time on the next reconcile.
+    const wronglyImported = await payments.upsertLivePayment({ providerReference: 'inv-reimport', method: 'mpesa', amountMinor: 5000, status: 'succeeded', payerLabel: null });
+    assert.equal(wronglyImported.created, true);
+    const publishedBefore = published.length;
+    listed = [{ lago_id: 'inv-reimport', status: 'paid', total_amount_cents: 5000, currency: 'KES', payment_method: 'mpesa', created_at: historical }];
+    const second = await worker.reconcileNow();
+    assert.equal(second.updated, 1, 'date-only correction counts as updated');
+    assert.equal(second.duplicates, 0);
+    assert.equal((await payments.findByProviderReference('inv-reimport'))?.createdAt, historical);
+    assert.equal(published.length, publishedBefore + 1, 'SSE fires when only created_at was corrected');
+  });
+
+  it('keeps an api/pay pending row initiation time unless the invoice time is earlier', async () => {
+    const payments = new MemoryPaymentRepository();
+    const { events } = capturingEvents();
+    const pending = await payments.createLivePending({ providerReference: 'inv-pay-pending', method: 'mpesa', amountMinor: 5000, payerLabel: null });
+    // Invoice time similar to initiation (equal here): earlier-of leaves the pending timestamp in place.
+    const gateway = { listInvoices: async () => [{ lago_id: 'inv-pay-pending', status: 'paid', total_amount_cents: 5000, currency: 'KES', payment_method: 'mpesa', created_at: pending.createdAt }] } as never;
+    const worker = new LiveReconcileWorker(payments, events, gateway, {
+      env: { CONFETTI_V2_REAL_PAYMENTS: 'true', CONFETTI_V2_STORAGE: 'postgres' },
+    });
+    await worker.reconcileNow();
+    const row = await payments.findByProviderReference('inv-pay-pending');
+    assert.equal(row?.status, 'succeeded', 'pending row still transitions to succeeded');
+    assert.equal(row?.createdAt, pending.createdAt, 'a similar/later invoice time does not move the pending initiation timestamp');
   });
 });

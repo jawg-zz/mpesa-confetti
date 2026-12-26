@@ -3,7 +3,7 @@ import { realPaymentsEnabled, type RuntimeEnv } from '../config/runtime';
 import type { PaymentEvents } from './events';
 import { inferLagoInvoiceMethod, payerLabelFromInvoice, type LagoGatewayClient, type LagoInvoice } from './lago-gateway.client';
 import type { LivePaymentProcessor } from './live-payment.processor';
-import type { PaymentRepository } from './repository';
+import { normalizeLivePaymentCreatedAt, type PaymentRepository } from './repository';
 
 export const LIVE_POLL_ENV = 'CONFETTI_V2_LIVE_POLL_MS';
 export const LIVE_POLL_DEFAULT_MS = 2000;
@@ -144,6 +144,11 @@ function invoiceStatus(invoice: LagoInvoice): string {
   return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
 }
 
+/** Provider invoice time: prefer created_at, fall back to paid_at; invalid/future/absurd values are ignored (undefined). */
+function invoiceCreatedAt(invoice: LagoInvoice): string | undefined {
+  return normalizeLivePaymentCreatedAt(invoice.created_at) ?? normalizeLivePaymentCreatedAt(invoice.paid_at);
+}
+
 function validAmountMinor(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 100 && value <= 100_000_000 ? value : null;
 }
@@ -248,12 +253,14 @@ export class LiveReconcileWorker implements OnApplicationBootstrap, OnModuleDest
           : null;
         const method = existing?.method ?? inferLagoInvoiceMethod(invoice) ?? 'mpesa';
         const payerLabel = existing?.payerLabel ?? payerLabelFromInvoice(invoice);
+        const createdAt = invoiceCreatedAt(invoice);
         const upserted = await this.payments.upsertLivePayment({
           providerReference,
           method,
           amountMinor,
           status: 'succeeded',
           payerLabel,
+          ...(createdAt !== undefined ? { createdAt } : {}),
         });
         if (upserted.created) {
           result.created += 1;

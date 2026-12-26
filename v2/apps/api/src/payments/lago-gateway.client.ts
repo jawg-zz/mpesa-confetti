@@ -76,6 +76,8 @@ export interface LagoInvoice {
   status?: string;
   payment_status?: string;
   total_amount_cents?: unknown;
+  created_at?: string;
+  paid_at?: string | null;
   currency?: string;
   payment_url?: string | null;
   customer?: Record<string, unknown> | null;
