@@ -22,15 +22,45 @@ Companion documents: [production-readiness.md](production-readiness.md)
   enabled, Postgres storage, strong distinct tokens, explicit
   trusted-proxy hops, a configured Lago key/URL/webhook key, and all
   staging-only flags off (the preflight script checks the same
-  shape). There is still no production compose/TLS ingress config
-  in this repo, so a cutover still requires a separately reviewed
-  change that defines production ingress — that must not be
-  smuggled in as part of a DNS switch.
+  shape). The production stack file exists
+  (`deploy/compose.production.yml`, see "Production stack" below)
+  but is unverified until deployed and rehearsed with real keys;
+  a cutover still requires that deployment plus the approval
+  gates below — it must not be smuggled in as part of a DNS switch.
 - Owners (fill in names before any rehearsal that touches anything
   beyond a staging/isolated environment): cutover decision-maker,
   operator executing the switch, DNS/TLS owner, database owner,
   Lago/webhook owner, comms/on-call owner. Each go/no-go point below
   names the owner who must confirm it.
+
+## Production stack
+
+- **Compose file:** `deploy/compose.production.yml` (`db` / `api` /
+  `web`; the `web` build selects `deploy/nginx.production.conf`,
+  upstream `confetti-v2-prod-api:4101`). `api` and `web` are
+  expose-only — no host ports are published.
+- **Domain / TLS ingress:** via Dokploy — route the production
+  domain to the `web` service (port 80) with TLS terminated at
+  Dokploy, and set `CONFETTI_V2_TRUST_PROXY_HOPS` explicitly for
+  that topology.
+- **Database:** separate production database and volume
+  (`confetti_v2_prod` / `confetti-v2-prod-db`), never the staging
+  volume or credentials.
+- **Required env names** (set in the environment/secret store;
+  never recorded here with values):
+  `CONFETTI_V2_DB_PASSWORD`, `CONFETTI_V2_ADMIN_TOKEN`
+  (≥32 chars), `CONFETTI_V2_READ_TOKEN` (≥24 chars, distinct),
+  `CONFETTI_V2_TRUST_PROXY_HOPS` (explicit, 0..5), `LAGO_API_KEY`,
+  `CONFETTI_V2_LAGO_PUBLIC_KEY_B64`. Optional with Compose
+  defaults: `LAGO_URL`, `LAGO_ADD_ON_CODE`, `MPESA_SHORTCODE`,
+  `MERCHANT_NAME`, `CONFETTI_V2_SSE_MAX_CLIENTS`.
+- **Rollback:** move the domain back to the legacy `confetti`
+  service in Dokploy/DNS; there is no database merge back into
+  legacy (see the rollback procedure below).
+- **Starting state / callbacks:** v2 starts with an empty payments
+  history (no legacy payment data is migrated), and `/callback`
+  is **not** implemented — payment intake uses the Lago gateway
+  path (`POST /api/pay`, `/api/gateway/webhook`).
 
 ## Pre-cutover checklist
 

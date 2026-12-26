@@ -1,0 +1,68 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: confetti_v2_prod
+      POSTGRES_USER: confetti_v2_prod
+      POSTGRES_PASSWORD: ${CONFETTI_V2_DB_PASSWORD:?Set a unique production database password}
+    volumes:
+      - confetti-v2-prod-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U confetti_v2_prod -d confetti_v2_prod"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://confetti_v2_prod:${CONFETTI_V2_DB_PASSWORD}@db:5432/confetti_v2_prod
+      CONFETTI_V2_STORAGE: postgres
+      PORT: "4101"
+      CONFETTI_BIND_HOST: 0.0.0.0
+      CONFETTI_ALLOW_EXTERNAL_BIND: "true"
+      CONFETTI_V2_ADMIN_TOKEN: ${CONFETTI_V2_ADMIN_TOKEN:?Set a production admin bearer token in the environment}
+      CONFETTI_V2_READ_TOKEN: ${CONFETTI_V2_READ_TOKEN:?Set a production read bearer token in the environment}
+      CONFETTI_V2_TRUST_PROXY_HOPS: ${CONFETTI_V2_TRUST_PROXY_HOPS:-1}
+      CONFETTI_V2_REAL_PAYMENTS: "true"
+      CONFETTI_V2_SSE_MAX_CLIENTS: ${CONFETTI_V2_SSE_MAX_CLIENTS:-64}
+      LAGO_URL: ${LAGO_URL:-https://api-pay.spidmax.win}
+      LAGO_API_KEY: ${LAGO_API_KEY:?Set the production Lago API key in the environment}
+      LAGO_ADD_ON_CODE: ${LAGO_ADD_ON_CODE:-confetti-payment}
+      CONFETTI_V2_LAGO_PUBLIC_KEY_B64: ${CONFETTI_V2_LAGO_PUBLIC_KEY_B64:?Set the base64-encoded Lago public key in the environment}
+      MPESA_SHORTCODE: ${MPESA_SHORTCODE:-615395}
+      MERCHANT_NAME: ${MERCHANT_NAME:-Spidmax}
+      CONFETTI_V2_LIVE_POLL_MS: 2000
+      CONFETTI_V2_LIVE_RECONCILE_MS: 300000
+    expose:
+      - "4101"
+    networks:
+      default:
+        aliases:
+          - confetti-v2-prod-api
+    init: true
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+      args:
+        NGINX_CONF: deploy/nginx.production.conf
+    depends_on:
+      api:
+        condition: service_healthy
+    expose:
+      - "80"
+    init: true
+    restart: unless-stopped
+
+volumes:
+  confetti-v2-prod-db:

@@ -75,7 +75,7 @@ describe('checkProductionConfig', () => {
     assert.equal(result.ok, false, 'ok stays false while blockers remain');
     const joined = result.blockers.join('\n');
     assert.doesNotMatch(joined, /startup is intentionally disabled/i, 'production startup is gated by validateRuntimeConfig, not hard-refused');
-    assert.match(joined, /production compose\/TLS ingress/i);
+    assert.doesNotMatch(joined, /production compose\/TLS ingress/i, 'the production compose/TLS stack file now exists in repo, so it is no longer a blocker');
     assert.match(joined, /Lago signing key/i);
     assert.match(joined, /secret manager/i);
     assert.match(joined, /backup\/PITR/i);

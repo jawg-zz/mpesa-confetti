@@ -10,10 +10,9 @@
 //   npm run check:production-config
 //
 // Exit code is 0 only when there are no failures and no blockers;
-// otherwise it is 1. Known non-config gates (there is no production
-// compose/TLS ingress in this repo, the real Lago signing key /
-// live-event rehearsal are unverified, secrets are env-var only, and
-// no backup/PITR or capacity plan is verified) are always reported
+// otherwise it is 1. Known non-config gates (the real Lago signing
+// key / live-event rehearsal are unverified, secrets are env-var
+// only, and no backup/PITR or capacity plan is verified) are always reported
 // as blockers, so this script currently always exits 1 even for a
 // perfectly formed environment. That is deliberate: a clean config
 // alone does not make this stack production-ready. Production
@@ -30,7 +29,6 @@ const PLACEHOLDER_WORDS = ['staging', 'example', 'replace', 'changeme', 'test'];
 export const MAX_TRUSTED_PROXY_HOPS = 5;
 
 const BLOCKERS = [
-  'No production compose/TLS ingress config in repo; production TLS termination and ingress are not defined here.',
   'Real Lago signing key and live-event rehearsal not verified; no live Lago event has been rehearsed end to end.',
   'Secrets are env-var only without a secret manager; no secret-manager integration is verified.',
   'No verified backup/PITR or capacity plan; backup, point-in-time recovery, and capacity have not been verified.',
