@@ -7,6 +7,7 @@ import {
 } from '../src/payments/shadow-processing.worker';
 import type { ShadowPaymentsService } from '../src/payments/shadow-payments.service';
 
+const PROCESSING_ENV = 'CONFETTI_V2_LAGO_SHADOW_PROCESSING';
 const WORKER_ENV = 'CONFETTI_V2_LAGO_SHADOW_WORKER';
 const POLL_ENV = 'CONFETTI_V2_LAGO_SHADOW_POLL_MS';
 // Shortest interval allowed by the 500..60000ms clamp; keeps tests fast
@@ -25,6 +26,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 4000): Promise<void
 
 function snapshotEnv(): Record<string, string | undefined> {
   return {
+    [PROCESSING_ENV]: process.env[PROCESSING_ENV],
     [WORKER_ENV]: process.env[WORKER_ENV],
     [POLL_ENV]: process.env[POLL_ENV],
     NODE_ENV: process.env.NODE_ENV,
@@ -38,7 +40,13 @@ function restoreEnv(snapshot: Record<string, string | undefined>): void {
   }
 }
 
-function setWorkerEnv(worker: string | undefined, nodeEnv: string | undefined): void {
+function setWorkerEnv(
+  worker: string | undefined,
+  nodeEnv: string | undefined,
+  processing: string | undefined,
+): void {
+  if (processing === undefined) delete process.env[PROCESSING_ENV];
+  else process.env[PROCESSING_ENV] = processing;
   if (worker === undefined) delete process.env[WORKER_ENV];
   else process.env[WORKER_ENV] = worker;
   process.env[POLL_ENV] = SHORT_POLL_MS;
@@ -79,7 +87,7 @@ describe('ShadowProcessingWorker', () => {
     const { service, calls } = mockService();
     const worker = new ShadowProcessingWorker(service);
     try {
-      setWorkerEnv('false', 'development');
+      setWorkerEnv('false', 'development', 'true');
       worker.onApplicationBootstrap();
       // Wait past the shortest poll interval: a mistakenly started
       // worker would have ticked immediately and on interval by now.
@@ -97,7 +105,7 @@ describe('ShadowProcessingWorker', () => {
     const { service, calls } = mockService();
     const worker = new ShadowProcessingWorker(service);
     try {
-      setWorkerEnv(undefined, 'development');
+      setWorkerEnv(undefined, 'development', 'true');
       worker.onApplicationBootstrap();
       await delay(700);
       assert.equal(calls.length, 0);
@@ -107,12 +115,27 @@ describe('ShadowProcessingWorker', () => {
     }
   });
 
-  it('does nothing in production even when the worker flag is on', async () => {
+  it('does nothing when the worker flag is on but shadow processing is off', async () => {
     const snapshot = snapshotEnv();
     const { service, calls } = mockService();
     const worker = new ShadowProcessingWorker(service);
     try {
-      setWorkerEnv('true', 'production');
+      setWorkerEnv('true', 'development', 'false');
+      worker.onApplicationBootstrap();
+      await delay(700);
+      assert.equal(calls.length, 0);
+    } finally {
+      await worker.onModuleDestroy();
+      restoreEnv(snapshot);
+    }
+  });
+
+  it('does nothing in production even when both flags are on', async () => {
+    const snapshot = snapshotEnv();
+    const { service, calls } = mockService();
+    const worker = new ShadowProcessingWorker(service);
+    try {
+      setWorkerEnv('true', 'production', 'true');
       worker.onApplicationBootstrap();
       await delay(700);
       assert.equal(calls.length, 0);
@@ -127,7 +150,7 @@ describe('ShadowProcessingWorker', () => {
     const { service, calls } = mockService();
     const worker = new ShadowProcessingWorker(service);
     try {
-      setWorkerEnv('true', 'development');
+      setWorkerEnv('true', 'development', 'true');
       worker.onApplicationBootstrap();
       // Immediate tick: processPending is invoked synchronously by the tick.
       assert.equal(calls.length, 1, 'bootstrap should run one tick immediately');
@@ -147,7 +170,7 @@ describe('ShadowProcessingWorker', () => {
     const { service, calls } = mockService(() => gate.then(() => emptyResult));
     const worker = new ShadowProcessingWorker(service);
     try {
-      setWorkerEnv('true', 'development');
+      setWorkerEnv('true', 'development', 'true');
       worker.onApplicationBootstrap();
       assert.equal(calls.length, 1);
       // Direct ticks and interval ticks both see the in-flight tick.
@@ -172,7 +195,7 @@ describe('ShadowProcessingWorker', () => {
     const { service, calls } = mockService(() => gate.then(() => emptyResult));
     const worker = new ShadowProcessingWorker(service);
     try {
-      setWorkerEnv('true', 'development');
+      setWorkerEnv('true', 'development', 'true');
       worker.onApplicationBootstrap();
       assert.equal(calls.length, 1);
 
@@ -197,19 +220,27 @@ describe('ShadowProcessingWorker', () => {
 
   it('logs errors without crashing and keeps ticking', async () => {
     const snapshot = snapshotEnv();
+    const failure = new Error('transient processing failure');
     const { service, calls } = mockService(async () => {
-      throw new Error('transient processing failure');
+      throw failure;
     });
     const worker = new ShadowProcessingWorker(service);
-    // Silence the expected Nest log output for this test only.
-    (worker as unknown as { logger: { error: (msg: string) => void } }).logger = {
-      error: () => undefined,
+    // Capture log args instead of emitting Nest log output for this test.
+    const logged: unknown[][] = [];
+    (worker as unknown as { logger: { error: (...args: unknown[]) => void } }).logger = {
+      error: (...args: unknown[]) => { logged.push(args); },
     };
     try {
-      setWorkerEnv('true', 'development');
+      setWorkerEnv('true', 'development', 'true');
       worker.onApplicationBootstrap();
       await waitFor(() => calls.length >= 2);
       assert.ok(calls.length >= 2, 'worker should keep ticking after a failed tick');
+      await waitFor(() => logged.length >= 1);
+      const loggedText = logged.map((args) => args.map(String).join(' ')).join('\n');
+      assert.ok(loggedText.includes('transient processing failure'));
+      if (failure.stack) {
+        assert.ok(loggedText.includes(failure.stack), 'logged error should include the stack');
+      }
     } finally {
       await worker.onModuleDestroy();
       restoreEnv(snapshot);

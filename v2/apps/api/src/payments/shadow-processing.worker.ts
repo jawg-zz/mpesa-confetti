@@ -3,6 +3,7 @@ import { ShadowPaymentsService } from './shadow-payments.service';
 import type { ShadowPaymentRepository } from './shadow.repository';
 import type { WebhookInboxRepository } from '../webhooks/repository';
 
+export const SHADOW_PROCESSING_ENV = 'CONFETTI_V2_LAGO_SHADOW_PROCESSING';
 export const SHADOW_PROCESSING_WORKER_ENV = 'CONFETTI_V2_LAGO_SHADOW_WORKER';
 export const SHADOW_PROCESSING_POLL_ENV = 'CONFETTI_V2_LAGO_SHADOW_POLL_MS';
 export const SHADOW_PROCESSING_POLL_DEFAULT_MS = 2000;
@@ -29,7 +30,11 @@ export const resolveShadowProcessingPollIntervalMs = resolveShadowProcessingPoll
 export function isShadowProcessingWorkerEnabled(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return env[SHADOW_PROCESSING_WORKER_ENV] === 'true' && env.NODE_ENV !== 'production';
+  return (
+    env[SHADOW_PROCESSING_ENV] === 'true' &&
+    env[SHADOW_PROCESSING_WORKER_ENV] === 'true' &&
+    env.NODE_ENV !== 'production'
+  );
 }
 
 type ProcessPendingCapable = Pick<ShadowPaymentsService, 'processPending'>;
@@ -37,7 +42,8 @@ type ProcessPendingCapable = Pick<ShadowPaymentsService, 'processPending'>;
 /**
  * Optional background processing for shadow payments.
  *
- * Starts only when CONFETTI_V2_LAGO_SHADOW_WORKER === "true" and
+ * Starts only when CONFETTI_V2_LAGO_SHADOW_PROCESSING === "true" and
+ * CONFETTI_V2_LAGO_SHADOW_WORKER === "true" and
  * NODE_ENV !== "production"; otherwise bootstrap is a no-op and the
  * admin-triggered `POST /api/admin/shadow-payments/process` endpoint
  * remains the only way to process pending rows. When enabled it runs
@@ -127,7 +133,11 @@ export class ShadowProcessingWorker implements OnApplicationBootstrap, OnModuleD
       await this.shadowPayments.processPending(20);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.logger.error(`Shadow payment processing tick failed: ${message}`);
+      const stack = error instanceof Error ? error.stack : undefined;
+      this.logger.error(
+        `Shadow payment processing tick failed: ${message}${stack ? `\n${stack}` : ''}`,
+        stack,
+      );
     }
   }
 }

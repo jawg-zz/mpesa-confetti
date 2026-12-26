@@ -93,10 +93,11 @@ async function recordProcessingFailure(
 
 /**
  * Admin-triggered, idempotent processing of verified Lago inbox rows
- * into the separate shadow-payments table. There is deliberately no
- * background polling/worker here: an operator calls processPending
- * (via the admin endpoint) and each claimed row is marked processed
- * with a `mapped` / `ignored` result on success/ignore. A failure on
+ * into the separate shadow-payments table. An operator can call
+ * processPending via the admin endpoint; when enabled, the optional
+ * background ShadowProcessingWorker calls the same method on a poll
+ * interval. Each claimed row is marked processed with a `mapped` /
+ * `ignored` result on success/ignore. A failure on
  * one row (e.g. a transient shadow insert failure) is counted as an
  * error but stays unprocessed -- locked_at cleared, last_error set --
  * so a later run can retry it; only on attempt >= 5 is it marked

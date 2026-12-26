@@ -138,9 +138,10 @@ an operator-only reconciliation aid, still not proof of funds
 received.
 
 Processing is explicit by default: an operator calls the admin
-endpoint below. An optional background worker (separately flagged,
-below) can poll and run the same processing automatically; it does
-not replace the manual admin endpoint, which remains available.
+endpoint below. An optional background worker (enabled only when both
+shadow flags below are `"true"`) can poll and run the same processing
+automatically; it does not replace the manual admin endpoint, which
+remains available.
 
 ```http
 POST /api/admin/shadow-payments/process
@@ -166,19 +167,24 @@ which only enables event ingestion.
 is an opt-in background poller wired into the API module with the same
 `ShadowPaymentsService` instance (built from the same webhook-inbox and
 shadow-payment repositories) that backs the admin endpoints. There is no
-new public endpoint for it. It starts **only** when both conditions hold:
+new public endpoint for it. It starts **only** when both flags are
+`"true"` and `NODE_ENV !== "production"`:
 
+- `CONFETTI_V2_LAGO_SHADOW_PROCESSING === "true"`, and
 - `CONFETTI_V2_LAGO_SHADOW_WORKER === "true"`, and
 - `NODE_ENV !== "production"`.
 
-Otherwise bootstrap is a no-op and pending rows are processed only when an
-operator calls the manual admin endpoint. This worker flag is separate
-from `CONFETTI_V2_LAGO_SHADOW_PROCESSING`, which gates the admin shadow
-endpoints; the worker does not change those endpoints' gating. The
-Compose staging recipe passes both worker variables through with safe
-defaults — `CONFETTI_V2_LAGO_SHADOW_WORKER` (default `false`) and
-`CONFETTI_V2_LAGO_SHADOW_POLL_MS` (default `2000`) — so the worker is off
-unless explicitly enabled in the staging environment.
+Both flags are required: `CONFETTI_V2_LAGO_SHADOW_PROCESSING` also gates
+the admin shadow endpoints, and `CONFETTI_V2_LAGO_SHADOW_WORKER`
+additionally opts into polling, but setting only the worker flag (with
+processing off or unset) does not start the worker, and the worker does
+not change those endpoints' gating. Otherwise bootstrap is a no-op and
+pending rows are processed only when an operator calls the manual admin
+endpoint. The Compose staging recipe passes both flags through with safe
+defaults — `CONFETTI_V2_LAGO_SHADOW_PROCESSING` (default `false`) and
+`CONFETTI_V2_LAGO_SHADOW_WORKER` (default `false`) — plus
+`CONFETTI_V2_LAGO_SHADOW_POLL_MS` (default `2000`), so the worker is off
+unless both flags are explicitly enabled in the staging environment.
 
 When enabled, the worker runs one tick immediately at bootstrap and then
 ticks on a `setInterval` timer (`unref()`ed, so the timer alone does not
@@ -194,12 +200,16 @@ Overlap protection: a tick never runs concurrently with another tick. A
 boolean guard plus a tracked in-flight promise mean interval (or direct)
 ticks arriving while a tick is running do not start a second
 `processPending` call; they observe the in-flight tick instead. Errors
-inside a tick are caught and logged and never crash the process, so a
-later tick can retry pending rows subject to the existing attempts logic.
+inside a tick are caught and logged (with the error stack when available)
+and never crash the process, so a later tick can retry pending rows
+subject to the existing attempts logic.
 
-Shutdown: module destroy (`onModuleDestroy`) clears the interval timer
-first, so no new ticks start, and then awaits any in-flight tick before
-completing. The manual admin endpoint remains available throughout:
+Shutdown: `apps/api/src/main.ts` calls `app.enableShutdownHooks()`
+before `listen()`, so container SIGTERM/SIGINT now invoke Nest lifecycle
+hooks instead of terminating without cleanup. Module destroy
+(`onModuleDestroy`) clears the interval timer first, so no new ticks
+start, and then awaits any in-flight tick before completing. The manual
+admin endpoint remains available throughout:
 `POST /api/admin/shadow-payments/process` (admin bearer,
 `CONFETTI_V2_LAGO_SHADOW_PROCESSING === "true"`, non-production) still
 processes up to 20 pending rows on demand whether the worker is enabled

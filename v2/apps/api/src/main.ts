@@ -12,6 +12,7 @@ async function bootstrap() {
     throw new Error('External bind requires CONFETTI_ALLOW_EXTERNAL_BIND=true');
   }
   const port = Number(process.env.PORT || 4101);
+  app.enableShutdownHooks();
   await app.listen(port, host);
   console.log(`Confetti v2 API listening at http://${host}:${port}/api/health`);
 }
