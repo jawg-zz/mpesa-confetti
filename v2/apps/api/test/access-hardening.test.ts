@@ -345,9 +345,11 @@ describe('AccessController rate limiting', () => {
 describe('startup and frontend wiring', () => {
   it('validates the read token from bootstrap before listen', async () => {
     const main = await readFile(new URL('../src/main.ts', import.meta.url), 'utf8');
-    const validateAt = main.indexOf('validateReadTokenConfig()');
-    assert.ok(validateAt > -1, 'main.ts must call validateReadTokenConfig()');
+    const validateAt = main.indexOf('validateRuntimeConfig()');
+    assert.ok(validateAt > -1, 'main.ts must call validateRuntimeConfig()');
     assert.ok(validateAt < main.indexOf('app.listen('), 'validation must run before listen');
+    const runtimeSource = await readFile(new URL('../src/config/runtime.ts', import.meta.url), 'utf8');
+    assert.ok(runtimeSource.includes('validateReadTokenConfig('), 'runtime validation must include the read-token check');
 
     const moduleSource = await readFile(new URL('../src/module.ts', import.meta.url), 'utf8');
     assert.match(moduleSource, /constructor\(@Inject\(SHARED_ACCESS_LIMITER\) private readonly accessAttemptLimiter: SharedAccessLimiter/);

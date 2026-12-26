@@ -16,12 +16,16 @@ Companion documents: [production-readiness.md](production-readiness.md)
   named decision-maker (below) before any production DNS or TLS
   change. Silence, a green preflight run, or a successful staging
   smoke test is **not** approval.
-- The API currently refuses `NODE_ENV=production`
-  (`apps/api/src/main.ts`), and there is no production compose/TLS
-  ingress config in this repo. A cutover therefore also requires a
-  separately reviewed change that enables production startup and
-  defines production ingress — that change is out of scope here and
-  must not be smuggled in as part of a DNS switch.
+- Production startup is gated by `validateRuntimeConfig()`
+  (`apps/api/src/main.ts` + `apps/api/src/config/runtime.ts`), not
+  hard-refused: a production boot succeeds only with real payments
+  enabled, Postgres storage, strong distinct tokens, explicit
+  trusted-proxy hops, a configured Lago key/URL/webhook key, and all
+  staging-only flags off (the preflight script checks the same
+  shape). There is still no production compose/TLS ingress config
+  in this repo, so a cutover still requires a separately reviewed
+  change that defines production ingress — that must not be
+  smuggled in as part of a DNS switch.
 - Owners (fill in names before any rehearsal that touches anything
   beyond a staging/isolated environment): cutover decision-maker,
   operator executing the switch, DNS/TLS owner, database owner,
@@ -44,6 +48,15 @@ Companion documents: [production-readiness.md](production-readiness.md)
       and no `X-Forwarded-For` trust — confirm that is not the plan.
 - [ ] Sandbox simulator and Lago promotion confirmed false/unset for
       the production-target environment.
+- [ ] Real-payment bridge configured for production:
+      `CONFETTI_V2_REAL_PAYMENTS=true`, `LAGO_API_KEY` set (never
+      printed), `LAGO_URL` https when set, `LAGO_ADD_ON_CODE`
+      confirmed, `MPESA_SHORTCODE`/`MERCHANT_NAME` confirmed, and
+      the Lago webhook routed to `POST /api/gateway/webhook` (legacy
+      alias) or `POST /api/webhooks/lago` — both are the same signed
+      handler. `GET /api/config` must report `realPayments: true`
+      and `GET /api/health` must report
+      `{"mode":"production","realPayments":true,...}`.
 - [ ] Real Lago signing key provisioned via the secret manager and a
       signature-verified live-event rehearsal completed (or the
       residual risk explicitly accepted).
@@ -98,8 +111,11 @@ production hostname:
 
 ```sh
 curl -fsS https://<production-host>/api/health
-# Expect: {"status":"ok","mode":"development","rateLimiter":"postgres","trustProxyHops":<configured>}
-# trustProxyHops must equal the explicitly configured production value.
+# Expect: {"status":"ok","mode":"production","realPayments":true,"rateLimiter":"postgres","trustProxyHops":<configured>}
+# trustProxyHops must equal the explicitly configured production value, and
+# realPayments must be true for a production real-payment deployment.
+curl -fsS https://<production-host>/api/config
+# Expect: {"merchant":"<merchant>","paybill":"<paybill>","realPayments":true,"sandbox":false}
 
 # Payments smoke (read-only unless the runbook owner approves a test write):
 curl -fsS https://<production-host>/api/payments   # expect 200, or 401 read-access-required if the gate is on

@@ -23,10 +23,17 @@ import { ShadowPaymentsService } from './payments/shadow-payments.service';
 import { ShadowPromotionService } from './payments/shadow-promotion.service';
 import { ShadowProcessingWorker } from './payments/shadow-processing.worker';
 import type { ShadowPaymentRepository } from './payments/shadow.repository';
+import { lagoWebhooksEnabled, realPaymentsEnabled } from './config/runtime';
+import { LagoGatewayClient } from './payments/lago-gateway.client';
+import { PayRateLimitedError, RealPaymentsService, publicPayConfig } from './payments/real-payments.service';
+import { LivePaymentProcessor } from './payments/live-payment.processor';
+import { LivePaymentWorker, LiveReconcileWorker } from './payments/live-payment.worker';
 
 const PAYMENT_REPOSITORY = 'PAYMENT_REPOSITORY';
 const WEBHOOK_INBOX_REPOSITORY = 'WEBHOOK_INBOX_REPOSITORY';
 const SHADOW_PAYMENT_REPOSITORY = 'SHADOW_PAYMENT_REPOSITORY';
+export const REAL_PAYMENTS_SERVICE = 'REAL_PAYMENTS_SERVICE';
+export const LAGO_GATEWAY_CLIENT = 'LAGO_GATEWAY_CLIENT';
 const memoryStorage = process.env.CONFETTI_V2_STORAGE === 'memory';
 if (!memoryStorage && !process.env.DATABASE_URL) throw new Error('DATABASE_URL is required unless the explicit local memory test adapter is selected.');
 if (memoryStorage && process.env.NODE_ENV === 'staging') throw new Error('The in-memory adapter is forbidden in staging; configure PostgreSQL.');
@@ -113,7 +120,7 @@ function authorizeAdmin(authorization?: string) {
 }
 @Controller('health') export class HealthController {
   constructor(@Inject(SHARED_ACCESS_LIMITER) private readonly sharedAccessLimiter?: SharedAccessLimiter | AccessAttemptLimiter, @Inject(TRUSTED_PROXY_HOPS_TOKEN) private readonly trustedProxyHops: number = DEFAULT_TRUSTED_PROXY_HOPS) {}
-  @Get() health() { return { status: 'ok', mode: 'development', rateLimiter: accessRateLimiterBackend(this.sharedAccessLimiter, memoryStorage ? 'memory' : 'postgres'), trustProxyHops: this.trustedProxyHops }; }
+  @Get() health() { return { status: 'ok', mode: memoryStorage ? 'development' : (process.env.NODE_ENV || 'development'), realPayments: realPaymentsEnabled(), rateLimiter: accessRateLimiterBackend(this.sharedAccessLimiter, memoryStorage ? 'memory' : 'postgres'), trustProxyHops: this.trustedProxyHops }; }
 }
 @UseGuards(ReadAccessGuard)
 @Controller('payments') class PaymentsController {
@@ -223,7 +230,67 @@ function authorizeAdmin(authorization?: string) {
 }
 // Lago headers: X-Lago-Signature, X-Lago-Signature-Algorithm (default jwt), X-Lago-Unique-Key
 // (accepted for compatibility but unsigned, so ignored for type/payload/dedupe).
-@Controller('webhooks') class LagoWebhookController {
+async function handleLagoWebhook(
+  webhookInbox: WebhookInboxService,
+  request: { rawBody?: Buffer | string; body?: unknown },
+  signature?: string,
+  signatureAlgorithm?: string,
+  uniqueKeyHeader?: string,
+) {
+  if (!lagoWebhooksEnabled()) {
+    throw new NotFoundException({ error: 'lago-webhooks-disabled' });
+  }
+  // X-Lago-Unique-Key is not signed, so it must not affect the stored
+  // type, payload, or dedupe key. It is accepted (for compatibility)
+  // and deliberately ignored here.
+  void uniqueKeyHeader;
+  const rawBody = rawBodyFromRequest(request);
+  if (!rawBody) throw new BadRequestException({ error: 'missing-raw-body', message: 'A raw webhook body is required.' });
+  const algorithm = String(signatureAlgorithm ?? 'jwt').trim().toLowerCase() || 'jwt';
+  if (algorithm !== 'jwt') throw new UnauthorizedException({ error: 'invalid-lago-signature', message: 'Invalid Lago webhook signature.' });
+  const publicKeyB64 = process.env.CONFETTI_V2_LAGO_PUBLIC_KEY_B64;
+  if (!publicKeyB64) throw new UnauthorizedException({ error: 'invalid-lago-signature', message: 'Invalid Lago webhook signature.' });
+  const decodedPublicKey = Buffer.from(publicKeyB64, 'base64').toString('utf8');
+  const publicKey = decodedPublicKey.includes('-----BEGIN') ? decodedPublicKey : publicKeyB64;
+  const event = verifyLagoSignature(signature, publicKey);
+  if (event === null) throw new UnauthorizedException({ error: 'invalid-lago-signature', message: 'Invalid Lago webhook signature.' });
+  const rawText = Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : String(rawBody);
+  // Bind the verified JWT event to the raw body: the parsed body must
+  // be deeply equal (order-insensitive canonical JSON equality) to
+  // payload.data decoded from the verified JWT. Malformed JSON and
+  // any mismatch are rejected; only the verified event is stored.
+  let parsedRawBody: unknown;
+  try {
+    parsedRawBody = JSON.parse(rawText) as unknown;
+  } catch {
+    throw new BadRequestException({ error: 'webhook-body-mismatch', message: 'Raw webhook body must be valid JSON matching the signed Lago event.' });
+  }
+  // Extremely deeply nested (but valid) JSON can overflow the stack
+  // in the recursive canonical comparison. Treat any thrown error
+  // as a body mismatch (400), never a 500, and do not store the body.
+  let bodyMatches = false;
+  try {
+    bodyMatches = canonicalJsonEqual(parsedRawBody, event);
+  } catch {
+    throw new BadRequestException({ error: 'webhook-body-mismatch', message: 'Raw webhook body must deeply equal the signed Lago event.' });
+  }
+  if (!bodyMatches) {
+    throw new BadRequestException({ error: 'webhook-body-mismatch', message: 'Raw webhook body must deeply equal the signed Lago event.' });
+  }
+  // webhook_type and the dedupe key derive solely from the verified
+  // event -- never from the raw body or the unsigned unique-key header.
+  const webhookType = webhookTypeFrom(event);
+  const uniqueKey = deriveLagoUniqueKey(event);
+  const payload = event;
+  try {
+    const result = await webhookInbox.enqueue({ provider: 'lago', uniqueKey, webhookType, payload });
+    return result.duplicate ? { ok: true, duplicate: true } : { ok: true };
+  } catch {
+    throw new InternalServerErrorException({ error: 'webhook-store-failed', message: 'Failed to store the Lago webhook.' });
+  }
+}
+
+@Controller('webhooks') export class LagoWebhookController {
   constructor(@Inject(WebhookInboxService) private readonly webhookInbox: WebhookInboxService) {}
   @Post('lago') @HttpCode(200) async lago(
     @Req() request: { rawBody?: Buffer | string; body?: unknown },
@@ -231,58 +298,55 @@ function authorizeAdmin(authorization?: string) {
     @Headers('x-lago-signature-algorithm') signatureAlgorithm?: string,
     @Headers('x-lago-unique-key') uniqueKeyHeader?: string,
   ) {
-    if (process.env.CONFETTI_V2_LAGO_WEBHOOKS !== 'true' || process.env.NODE_ENV === 'production') {
-      throw new NotFoundException({ error: 'lago-webhooks-disabled' });
-    }
-    // X-Lago-Unique-Key is not signed, so it must not affect the stored
-    // type, payload, or dedupe key. It is accepted (for compatibility)
-    // and deliberately ignored here.
-    void uniqueKeyHeader;
-    const rawBody = rawBodyFromRequest(request);
-    if (!rawBody) throw new BadRequestException({ error: 'missing-raw-body', message: 'A raw webhook body is required.' });
-    const algorithm = String(signatureAlgorithm ?? 'jwt').trim().toLowerCase() || 'jwt';
-    if (algorithm !== 'jwt') throw new UnauthorizedException({ error: 'invalid-lago-signature', message: 'Invalid Lago webhook signature.' });
-    const publicKeyB64 = process.env.CONFETTI_V2_LAGO_PUBLIC_KEY_B64;
-    if (!publicKeyB64) throw new UnauthorizedException({ error: 'invalid-lago-signature', message: 'Invalid Lago webhook signature.' });
-    const decodedPublicKey = Buffer.from(publicKeyB64, 'base64').toString('utf8');
-    const publicKey = decodedPublicKey.includes('-----BEGIN') ? decodedPublicKey : publicKeyB64;
-    const event = verifyLagoSignature(signature, publicKey);
-    if (event === null) throw new UnauthorizedException({ error: 'invalid-lago-signature', message: 'Invalid Lago webhook signature.' });
-    const rawText = Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : String(rawBody);
-    // Bind the verified JWT event to the raw body: the parsed body must
-    // be deeply equal (order-insensitive canonical JSON equality) to
-    // payload.data decoded from the verified JWT. Malformed JSON and
-    // any mismatch are rejected; only the verified event is stored.
-    let parsedRawBody: unknown;
+    return handleLagoWebhook(this.webhookInbox, request, signature, signatureAlgorithm, uniqueKeyHeader);
+  }
+}
+
+// Legacy compatibility alias: POST /api/gateway/webhook is exactly the
+// signed /api/webhooks/lago handler above (same raw body, verification
+// findings/errors, and inbox enqueue; { ok: true } on success).
+@Controller('gateway') export class GatewayWebhookController {
+  constructor(@Inject(WebhookInboxService) private readonly webhookInbox: WebhookInboxService) {}
+  @Post('webhook') @HttpCode(200) async webhook(
+    @Req() request: { rawBody?: Buffer | string; body?: unknown },
+    @Headers('x-lago-signature') signature?: string,
+    @Headers('x-lago-signature-algorithm') signatureAlgorithm?: string,
+    @Headers('x-lago-unique-key') uniqueKeyHeader?: string,
+  ) {
+    return handleLagoWebhook(this.webhookInbox, request, signature, signatureAlgorithm, uniqueKeyHeader);
+  }
+}
+
+// Public real-payment intake. Gated by RealPaymentsService at request
+// time (404 real-payments-disabled unless CONFETTI_V2_REAL_PAYMENTS is
+// exactly "true"); initiation is rate-limited under "pay:<clientKey>".
+// POST /api/payments remains the separate simulated admin/sandbox path.
+@Controller('pay') export class PayController {
+  constructor(
+    @Inject(REAL_PAYMENTS_SERVICE) private readonly realPayments: RealPaymentsService,
+    @Inject(TRUSTED_PROXY_HOPS_TOKEN) private readonly trustedProxyHops: number = DEFAULT_TRUSTED_PROXY_HOPS,
+  ) {}
+  @Post() async initiate(
+    @Body() body: unknown,
+    @Req() request: AccessAttemptRequestLike,
+    @Res({ passthrough: true }) response: AccessResponseLike,
+  ) {
     try {
-      parsedRawBody = JSON.parse(rawText) as unknown;
-    } catch {
-      throw new BadRequestException({ error: 'webhook-body-mismatch', message: 'Raw webhook body must be valid JSON matching the signed Lago event.' });
-    }
-    // Extremely deeply nested (but valid) JSON can overflow the stack
-    // in the recursive canonical comparison. Treat any thrown error
-    // as a body mismatch (400), never a 500, and do not store the body.
-    let bodyMatches = false;
-    try {
-      bodyMatches = canonicalJsonEqual(parsedRawBody, event);
-    } catch {
-      throw new BadRequestException({ error: 'webhook-body-mismatch', message: 'Raw webhook body must deeply equal the signed Lago event.' });
-    }
-    if (!bodyMatches) {
-      throw new BadRequestException({ error: 'webhook-body-mismatch', message: 'Raw webhook body must deeply equal the signed Lago event.' });
-    }
-    // webhook_type and the dedupe key derive solely from the verified
-    // event -- never from the raw body or the unsigned unique-key header.
-    const webhookType = webhookTypeFrom(event);
-    const uniqueKey = deriveLagoUniqueKey(event);
-    const payload = event;
-    try {
-      const result = await this.webhookInbox.enqueue({ provider: 'lago', uniqueKey, webhookType, payload });
-      return result.duplicate ? { ok: true, duplicate: true } : { ok: true };
-    } catch {
-      throw new InternalServerErrorException({ error: 'webhook-store-failed', message: 'Failed to store the Lago webhook.' });
+      return await this.realPayments.initiatePay(body, accessClientKey(request, this.trustedProxyHops));
+    } catch (error) {
+      if (error instanceof PayRateLimitedError) {
+        response.setHeader('Retry-After', String(error.retryAfterSeconds));
+      }
+      throw error;
     }
   }
+  @Get(':id') poll(@Param('id') id: string) {
+    return this.realPayments.pollPay(id);
+  }
+}
+
+@Controller('config') export class ConfigController {
+  @Get() config() { return publicPayConfig(); }
 }
 
 const migrationProvider = {
@@ -321,7 +385,47 @@ const sharedAccessLimiterProvider = {
   useFactory: (_migrationsReady: boolean): SharedAccessLimiter => createSharedAccessLimiter(pool, memoryStorage),
   inject: ['V2_MIGRATIONS_READY'],
 };
+const lagoGatewayProvider = {
+  provide: LAGO_GATEWAY_CLIENT,
+  useFactory: (_migrationsReady: boolean): LagoGatewayClient => new LagoGatewayClient({
+    baseUrl: process.env.LAGO_URL,
+    apiKey: process.env.LAGO_API_KEY,
+    addOnCode: process.env.LAGO_ADD_ON_CODE,
+  }),
+  inject: ['V2_MIGRATIONS_READY'],
+};
+const realPaymentsServiceProvider = {
+  provide: REAL_PAYMENTS_SERVICE,
+  useFactory: (repo: PaymentRepository, events: PaymentEvents, gateway: LagoGatewayClient, limiter: SharedAccessLimiter): RealPaymentsService => new RealPaymentsService(repo, events, gateway, limiter),
+  inject: [PAYMENT_REPOSITORY, PaymentEvents, LAGO_GATEWAY_CLIENT, SHARED_ACCESS_LIMITER],
+};
+const livePaymentProcessorProvider = {
+  provide: LivePaymentProcessor,
+  useFactory: (inbox: WebhookInboxRepository, payments: PaymentRepository, events: PaymentEvents): LivePaymentProcessor => new LivePaymentProcessor(inbox, payments, events),
+  inject: [WEBHOOK_INBOX_REPOSITORY, PAYMENT_REPOSITORY, PaymentEvents],
+};
+const livePaymentWorkerProvider = {
+  provide: LivePaymentWorker,
+  useFactory: (processor: LivePaymentProcessor): LivePaymentWorker => new LivePaymentWorker(processor),
+  inject: [LivePaymentProcessor],
+};
+const liveReconcileWorkerProvider = {
+  provide: LiveReconcileWorker,
+  useFactory: (payments: PaymentRepository, events: PaymentEvents, gateway: LagoGatewayClient): LiveReconcileWorker => new LiveReconcileWorker(payments, events, gateway),
+  inject: [PAYMENT_REPOSITORY, PaymentEvents, LAGO_GATEWAY_CLIENT],
+};
+// Live-payment workers are registered only when real payments are
+// enabled at boot. Each worker additionally starts only when storage
+// is not the explicit memory adapter, so tests/smoke never poll a
+// gateway or the inbox unless real mode is deliberately enabled
+// (against a fake gateway in tests). The pay/config controllers and
+// the gated RealPaymentsService are always registered so the app
+// boots with real payments off (the service 404s at request time).
+const livePaymentProviders = realPaymentsEnabled()
+  ? [livePaymentProcessorProvider, livePaymentWorkerProvider, liveReconcileWorkerProvider]
+  : [];
+
 @Module({
-  controllers: [HealthController, AccessController, PaymentsController, AdminController, LagoWebhookController],
-  providers: [sharedAccessLimiterProvider, repositoryProvider, webhookInboxRepositoryProvider, shadowPaymentRepositoryProvider, migrationProvider, PaymentEvents, { provide: TRUSTED_PROXY_HOPS_TOKEN, useValue: trustedProxyHops }, { provide: ReadAccessGuard, useFactory: (accessAttemptLimiter: SharedAccessLimiter, trustedHops: number) => new ReadAccessGuard(accessAttemptLimiter, trustedHops), inject: [SHARED_ACCESS_LIMITER, TRUSTED_PROXY_HOPS_TOKEN] }, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }, { provide: WebhookInboxService, useFactory: (repo: WebhookInboxRepository) => new WebhookInboxService(repo), inject: [WEBHOOK_INBOX_REPOSITORY] }, { provide: ShadowPaymentsService, useFactory: (inbox: WebhookInboxRepository, shadows: ShadowPaymentRepository) => new ShadowPaymentsService(inbox, shadows), inject: [WEBHOOK_INBOX_REPOSITORY, SHADOW_PAYMENT_REPOSITORY] }, { provide: ShadowPromotionService, useFactory: (shadows: ShadowPaymentRepository, payments: PaymentRepository) => new ShadowPromotionService(shadows, payments), inject: [SHADOW_PAYMENT_REPOSITORY, PAYMENT_REPOSITORY] }, { provide: ShadowProcessingWorker, useFactory: (shadowPayments: ShadowPaymentsService) => new ShadowProcessingWorker(shadowPayments), inject: [ShadowPaymentsService] }],
+  controllers: [HealthController, AccessController, PaymentsController, AdminController, LagoWebhookController, GatewayWebhookController, PayController, ConfigController],
+  providers: [sharedAccessLimiterProvider, repositoryProvider, webhookInboxRepositoryProvider, shadowPaymentRepositoryProvider, migrationProvider, PaymentEvents, { provide: TRUSTED_PROXY_HOPS_TOKEN, useValue: trustedProxyHops }, { provide: ReadAccessGuard, useFactory: (accessAttemptLimiter: SharedAccessLimiter, trustedHops: number) => new ReadAccessGuard(accessAttemptLimiter, trustedHops), inject: [SHARED_ACCESS_LIMITER, TRUSTED_PROXY_HOPS_TOKEN] }, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }, { provide: WebhookInboxService, useFactory: (repo: WebhookInboxRepository) => new WebhookInboxService(repo), inject: [WEBHOOK_INBOX_REPOSITORY] }, { provide: ShadowPaymentsService, useFactory: (inbox: WebhookInboxRepository, shadows: ShadowPaymentRepository) => new ShadowPaymentsService(inbox, shadows), inject: [WEBHOOK_INBOX_REPOSITORY, SHADOW_PAYMENT_REPOSITORY] }, { provide: ShadowPromotionService, useFactory: (shadows: ShadowPaymentRepository, payments: PaymentRepository) => new ShadowPromotionService(shadows, payments), inject: [SHADOW_PAYMENT_REPOSITORY, PAYMENT_REPOSITORY] }, { provide: ShadowProcessingWorker, useFactory: (shadowPayments: ShadowPaymentsService) => new ShadowProcessingWorker(shadowPayments), inject: [ShadowPaymentsService] }, lagoGatewayProvider, realPaymentsServiceProvider, ...livePaymentProviders],
 }) export class AppModule {}

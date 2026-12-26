@@ -363,6 +363,7 @@ describe('shared limiter selection and module wiring', () => {
       assert.deepEqual(new HealthController(new MemorySharedAccessLimiter()).health(), {
         status: 'ok',
         mode: 'development',
+        realPayments: false,
         rateLimiter: 'memory',
         trustProxyHops: 1,
       });

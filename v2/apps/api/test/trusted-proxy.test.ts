@@ -259,6 +259,7 @@ describe('AccessController and health trusted hops', () => {
       assert.deepEqual(new HealthController(new MemorySharedAccessLimiter()).health(), {
         status: 'ok',
         mode: 'development',
+        realPayments: false,
         rateLimiter: 'memory',
         trustProxyHops: 1,
       });
@@ -276,10 +277,12 @@ describe('AccessController and health trusted hops', () => {
 describe('trusted-proxy startup and module wiring', () => {
   it('validates trusted-proxy config at startup alongside the read-token check', async () => {
     const main = await readFile(new URL('../src/main.ts', import.meta.url), 'utf8');
-    const trustedAt = main.indexOf('validateTrustedProxyConfig()');
-    assert.ok(trustedAt > -1, 'main.ts must call validateTrustedProxyConfig()');
-    assert.ok(trustedAt < main.indexOf('app.listen('), 'trusted-proxy validation must run before listen');
-    assert.ok(main.indexOf('validateReadTokenConfig()') > -1, 'read-token validation remains in bootstrap');
+    const trustedAt = main.indexOf('validateRuntimeConfig()');
+    assert.ok(trustedAt > -1, 'main.ts must call validateRuntimeConfig()');
+    assert.ok(trustedAt < main.indexOf('app.listen('), 'startup validation must run before listen');
+    const runtimeSource = await readFile(new URL('../src/config/runtime.ts', import.meta.url), 'utf8');
+    assert.ok(runtimeSource.includes('validateTrustedProxyConfig('), 'runtime validation must include the trusted-proxy check');
+    assert.ok(runtimeSource.includes('validateReadTokenConfig('), 'runtime validation must include the read-token check');
   });
 
   it('wires one resolved hops value into the guard factory, access controller, and token provider', async () => {

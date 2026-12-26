@@ -10,14 +10,16 @@
 //   npm run check:production-config
 //
 // Exit code is 0 only when there are no failures and no blockers;
-// otherwise it is 1. Known non-config gates (production startup is
-// intentionally disabled in the API entry point, there is no
-// production compose/TLS ingress in this repo, the real Lago signing
-// key / live-event rehearsal are unverified, secrets are env-var
-// only, and no backup/PITR or capacity plan is verified) are always
-// reported as blockers, so this script currently always exits 1 even
-// for a perfectly formed environment. That is deliberate: a clean
-// config alone does not make this staging-only stack production-ready.
+// otherwise it is 1. Known non-config gates (there is no production
+// compose/TLS ingress in this repo, the real Lago signing key /
+// live-event rehearsal are unverified, secrets are env-var only, and
+// no backup/PITR or capacity plan is verified) are always reported
+// as blockers, so this script currently always exits 1 even for a
+// perfectly formed environment. That is deliberate: a clean config
+// alone does not make this stack production-ready. Production
+// startup itself is no longer hard-refused: apps/api/src/main.ts now
+// boots only when validateRuntimeConfig (apps/api/src/config/runtime.ts)
+// passes, which is exactly the production shape checked here.
 
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +30,6 @@ const PLACEHOLDER_WORDS = ['staging', 'example', 'replace', 'changeme', 'test'];
 export const MAX_TRUSTED_PROXY_HOPS = 5;
 
 const BLOCKERS = [
-  'Production startup is intentionally disabled in apps/api/src/main.ts (NODE_ENV=production is refused); enabling it requires a separately reviewed change.',
   'No production compose/TLS ingress config in repo; production TLS termination and ingress are not defined here.',
   'Real Lago signing key and live-event rehearsal not verified; no live Lago event has been rehearsed end to end.',
   'Secrets are env-var only without a secret manager; no secret-manager integration is verified.',
@@ -229,6 +230,32 @@ export function checkProductionConfig(env = process.env) {
       fail(key, `${key} must be false or unset in production; enabling ${capability} is a staging-only capability.`);
     } else if (state === 'unknown') {
       fail(key, `${key} must be false or unset in production; an unrecognized value is not accepted for ${capability}, a staging-only capability.`);
+    }
+  }
+
+  // Real-payment bridge: production payment intake requires real
+  // payments enabled and a configured Lago gateway (key present and
+  // not a placeholder; URL, when set, must be https). Values are
+  // never printed -- only key names and reasons.
+  if (valueOf(source, 'CONFETTI_V2_REAL_PAYMENTS') !== 'true') {
+    fail('CONFETTI_V2_REAL_PAYMENTS', 'CONFETTI_V2_REAL_PAYMENTS must be set to "true" in production; production payment intake runs through the real Lago bridge.');
+  }
+  const lagoApiKey = valueOf(source, 'LAGO_API_KEY');
+  if (!lagoApiKey) {
+    fail('LAGO_API_KEY', 'LAGO_API_KEY must be present in production for the real Lago bridge.');
+  } else if (containsPlaceholder(lagoApiKey)) {
+    fail('LAGO_API_KEY', 'LAGO_API_KEY must not be a placeholder value in production; use the real Lago API key from the secret store.');
+  }
+  const lagoUrl = valueOf(source, 'LAGO_URL');
+  if (lagoUrl) {
+    let lagoUrlOk = false;
+    try {
+      lagoUrlOk = new URL(lagoUrl).protocol === 'https:';
+    } catch {
+      lagoUrlOk = false;
+    }
+    if (!lagoUrlOk) {
+      fail('LAGO_URL', 'LAGO_URL must be an https URL when set in production.');
     }
   }
 

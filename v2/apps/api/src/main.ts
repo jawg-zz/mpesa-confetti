@@ -1,15 +1,15 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './module';
-import { validateReadTokenConfig } from './auth/read-access.guard';
-import { validateTrustedProxyConfig } from './auth/trusted-proxy';
+import { validateRuntimeConfig } from './config/runtime';
 
 async function bootstrap() {
-  // Fail startup on a weak/shared read token; unset remains open access.
-  validateReadTokenConfig();
-  // Fail startup on a malformed trusted-proxy hop count.
-  validateTrustedProxyConfig();
-  if (process.env.NODE_ENV === 'production') throw new Error('Confetti v2 foundation is development-only; production startup is intentionally disabled.');
+  // Fail startup closed on an invalid read token / trusted-proxy
+  // config and, in production, on any missing production requirement
+  // (real payments enabled, Postgres storage, strong distinct tokens,
+  // configured Lago key/URL/webhook key, staging-only flags off).
+  // Validation is bootstrap-only; importing modules never validates.
+  validateRuntimeConfig();
   const app = await NestFactory.create(AppModule, { logger: ['error', 'warn', 'log'], rawBody: true });
   app.setGlobalPrefix('api');
   // Development server is loopback-only by default. Explicit opt-in is required to bind wider.

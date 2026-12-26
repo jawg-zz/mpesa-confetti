@@ -36,6 +36,9 @@ function validEnv(overrides: PreflightEnv = {}): PreflightEnv {
     CONFETTI_V2_LAGO_SHADOW_CORRECTION: 'false',
     CONFETTI_V2_LAGO_WEBHOOKS: 'true',
     CONFETTI_V2_LAGO_PUBLIC_KEY_B64: PUBLIC_KEY_B64,
+    CONFETTI_V2_REAL_PAYMENTS: 'true',
+    LAGO_API_KEY: 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718f0',
+    LAGO_URL: 'https://api-pay.spidmax.win',
     ...overrides,
   };
 }
@@ -71,7 +74,7 @@ describe('checkProductionConfig', () => {
     assert.ok(result.blockers.length > 0, 'known non-config gates must be blockers');
     assert.equal(result.ok, false, 'ok stays false while blockers remain');
     const joined = result.blockers.join('\n');
-    assert.match(joined, /apps\/api\/src\/main\.ts/);
+    assert.doesNotMatch(joined, /startup is intentionally disabled/i, 'production startup is gated by validateRuntimeConfig, not hard-refused');
     assert.match(joined, /production compose\/TLS ingress/i);
     assert.match(joined, /Lago signing key/i);
     assert.match(joined, /secret manager/i);
@@ -309,6 +312,27 @@ describe('checkProductionConfig', () => {
     // Disabled webhooks do not require the key.
     assert.ok(!failureKeys(validEnv({ CONFETTI_V2_LAGO_WEBHOOKS: 'false', CONFETTI_V2_LAGO_PUBLIC_KEY_B64: undefined })).includes('CONFETTI_V2_LAGO_PUBLIC_KEY_B64'));
     assert.ok(!failureKeys(validEnv({ CONFETTI_V2_LAGO_WEBHOOKS: undefined, CONFETTI_V2_LAGO_PUBLIC_KEY_B64: undefined })).includes('CONFETTI_V2_LAGO_PUBLIC_KEY_B64'));
+  });
+  it('requires real payments enabled and a configured Lago gateway', () => {
+    assertFailureFor(validEnv({ CONFETTI_V2_REAL_PAYMENTS: undefined }), 'CONFETTI_V2_REAL_PAYMENTS');
+    assertFailureFor(validEnv({ CONFETTI_V2_REAL_PAYMENTS: 'false' }), 'CONFETTI_V2_REAL_PAYMENTS');
+    assertFailureFor(validEnv({ CONFETTI_V2_REAL_PAYMENTS: '1' }), 'CONFETTI_V2_REAL_PAYMENTS');
+    assert.ok(!failureKeys(validEnv({ CONFETTI_V2_REAL_PAYMENTS: 'true' })).includes('CONFETTI_V2_REAL_PAYMENTS'));
+
+    assertFailureFor(validEnv({ LAGO_API_KEY: undefined }), 'LAGO_API_KEY');
+    assertFailureFor(validEnv({ LAGO_API_KEY: '' }), 'LAGO_API_KEY');
+    for (const placeholder of ['replace-me-staging-key-value', 'changeme-example-key-value-123456']) {
+      const env = validEnv({ LAGO_API_KEY: placeholder });
+      assertFailureFor(env, 'LAGO_API_KEY');
+      assert.ok(!JSON.stringify(checkProductionConfig(env)).includes(placeholder), 'placeholder Lago key value must not be printed');
+    }
+    assert.ok(!failureKeys(validEnv({ LAGO_API_KEY: 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718f0' })).includes('LAGO_API_KEY'));
+
+    // LAGO_URL is optional (client defaults to the https Lago host) but must be https when set.
+    assert.ok(!failureKeys(validEnv({ LAGO_URL: undefined })).includes('LAGO_URL'));
+    assert.ok(!failureKeys(validEnv({ LAGO_URL: 'https://api-pay.spidmax.win' })).includes('LAGO_URL'));
+    assertFailureFor(validEnv({ LAGO_URL: 'http://api-pay.spidmax.win' }), 'LAGO_URL');
+    assertFailureFor(validEnv({ LAGO_URL: 'not-a-url' }), 'LAGO_URL');
   });
 });
 

@@ -51,8 +51,13 @@ payment-status change (the separate, explicitly gated admin promotion
 step below is the only shadow-to-live copy), and a stored webhook
 must not be treated as proof of funds received.
 
-The endpoint is enabled only when `CONFETTI_V2_LAGO_WEBHOOKS === "true"`
-and `NODE_ENV !== "production"`; otherwise it returns 404. The Compose
+The endpoint is enabled when `CONFETTI_V2_LAGO_WEBHOOKS === "true"`
+outside production, and in production when real payments are enabled
+(`CONFETTI_V2_REAL_PAYMENTS === "true"`; production startup also
+requires `validateRuntimeConfig()` to pass, see the readiness doc);
+otherwise it returns 404. `POST /api/gateway/webhook` is a legacy
+alias of this exact handler (same raw body, verification, errors, and
+inbox enqueue). The Compose
 staging recipe passes the flag and the public key through from the
 environment:
 
@@ -107,7 +112,10 @@ unprocessed (`processed_at`, `locked_at`, and `processing_result` are
 null, `attempts` is 0); pending rows are claimed and processed either
 by the admin-triggered shadow processing step or by the optional
 background worker described below, both of which call the same
-`processPending(20)` logic.
+`processPending(20)` logic. In real-payment mode
+(`CONFETTI_V2_REAL_PAYMENTS=true`) the live-payment processor/worker
+described in the next section claims the same inbox rows into LIVE
+payments instead — run one projection mode per environment.
 
 `GET /api/admin/webhook-inbox` returns inbox stats
 (`{"total": <number>, "pending": <number>}`, where pending counts
@@ -126,6 +134,67 @@ staging retention window (and a secure disposal process for the
 database volume) before sending anything beyond synthetic test
 events to this endpoint. Do not send production Lago webhooks to
 staging.
+
+### Real Lago payment bridge (opt-in, disabled by default)
+
+With `CONFETTI_V2_REAL_PAYMENTS === "true"` the API exposes the
+legacy-compatible production payment intake, backed by the Lago
+gateway client (`apps/api/src/payments/lago-gateway.client.ts`,
+injectable fetch + ~10s abort timeout; the API key is bearer-only
+and never logged or returned):
+
+- `POST /api/pay` (public, rate-limited under `pay:<clientKey>` with
+  429 + `Retry-After`): body `{method, amount, phone?, email?}` where
+  `amount` is whole KES (integer 1..150000), M-Pesa phones accept
+  `07`/`01`/`254`/`7`/`1` forms, and card payments take a validated
+  email. It ensures the Lago customer (`confetti-<phone>`, or a
+  hashed-email external_id for cards) and add-on
+  (`LAGO_ADD_ON_CODE`, default `confetti-payment`), creates the
+  invoice (fees `unit_amount_cents`), requests payment, persists a
+  LIVE pending payment (`is_simulated=false`, provider reference =
+  Lago invoice id), publishes it on SSE, and returns
+  `{checkoutRequestID, method, paybill, accountReference,
+  customerMessage, paymentUrl}`.
+- `GET /api/pay/:id` (public): polls the Lago invoice; `paid`/
+  `succeeded` converges the live payment to succeeded, `failed`
+  records failure, anything else stays pending. Returns
+  `{status: "confirmed"|"pending"|"failed", ...}`; Lago failures map
+  to 502.
+- `GET /api/config` (public): `{merchant, paybill, realPayments,
+  sandbox}` from `MERCHANT_NAME` (default `Spidmax`) and
+  `MPESA_SHORTCODE` (default `615395`). No secrets.
+- Verified Lago webhook events (either webhook route above) are
+  claimed by the live-payment processor into LIVE payments
+  (`is_simulated=false`) — never shadow rows — idempotently by
+  provider reference, publishing SSE once per created/changed
+  payment. The worker polls every `CONFETTI_V2_LIVE_POLL_MS`
+  (default 2000) and only starts when real payments are enabled and
+  storage is not the memory adapter.
+- A reconcile worker runs every `CONFETTI_V2_LIVE_RECONCILE_MS`
+  (default 300000, minimum 30000), lists Lago invoices, and upserts
+  missing succeeded KES invoices as live payments. It shares the
+  same start gate and stops on shutdown.
+- `POST /api/payments` is unchanged: it remains the simulated
+  admin/sandbox draft path. In a real-payment deployment its rows
+  are still simulated and must not be presented as real payments.
+
+Environment (Compose staging passes these through, real payments
+default **off**): `CONFETTI_V2_REAL_PAYMENTS` (default `false`),
+`LAGO_URL` (default `https://api-pay.spidmax.win`; a trailing `/api`
+is stripped), `LAGO_API_KEY` (default blank), `LAGO_ADD_ON_CODE`
+(default `confetti-payment`), `MPESA_SHORTCODE` (default `615395`),
+`MERCHANT_NAME` (default `Spidmax`), `CONFETTI_V2_LIVE_POLL_MS`
+(default `2000`), `CONFETTI_V2_LIVE_RECONCILE_MS` (default
+`300000`). Staging may enable real payments only against a fake or
+staging gateway — tests and smoke never call a real Lago endpoint.
+In production (`NODE_ENV=production`) startup requires all of this
+plus the `validateRuntimeConfig()` gates (Postgres `DATABASE_URL`
+without staging/localhost, admin token ≥32 chars, read token ≥24
+chars and distinct, explicit `CONFETTI_V2_TRUST_PROXY_HOPS`, https
+`LAGO_URL`, plausible `CONFETTI_V2_LAGO_PUBLIC_KEY_B64`, and the
+sandbox/shadow/promotion flags off); staging-only features stay
+refused in production. `GET /api/health` reports
+`{status, mode, realPayments, rateLimiter, trustProxyHops}`.
 
 ### Lago shadow payments (admin-triggered or background worker, separate table)
 
@@ -544,8 +613,11 @@ consumes a slot.
 
 The gate deliberately does **not** apply to `GET /api/health`, the
 access endpoints below, `/api/admin/*` (those keep their separate
-`CONFETTI_V2_ADMIN_TOKEN` bearer), or `POST /api/webhooks/lago`
-(that keeps its separate Lago signature verification). The read
+`CONFETTI_V2_ADMIN_TOKEN` bearer), `POST /api/payments` drafts'
+existing routes, `POST /api/pay`, `GET /api/pay/:id`,
+`GET /api/config` (public real-payment intake/config above), or
+`POST /api/webhooks/lago` / `POST /api/gateway/webhook`
+(those keep their separate Lago signature verification). The read
 token is therefore not an admin credential and must not be treated
 as a substitute for either of those separate checks.
 
@@ -735,4 +807,4 @@ This leaves the named staging database volume in place. Removing it is destructi
 
 ## Staging-only limitations and no cutover
 
-This remains a staging-only feature step, not a production deployment or cutover. The API rejects `NODE_ENV=production`; the Compose environment remains `staging`. The simulator is synthetic and its outcomes are not evidence of funds received. There is no provider payment verification or live payment processing: the Lago webhook inbox above only verifies signatures and stores events durably, and the admin-triggered step above (or the explicitly enabled background worker) only projects selected verified events into the separate shadow table. The optional background worker above is the only polling path, and it only projects selected verified events into the separate shadow table via the same `processPending(20)` logic; neither processing nor the worker creates a live payment. The only shadow-to-live path is the explicit, separately flag-gated admin promotion endpoint above (`CONFETTI_V2_LAGO_PROMOTION`, default off, non-production only), which copies a validated shadow row into the live payments table with `is_simulated=false` and emits no SSE event; it still does not verify funds with any provider. There is also no production authentication/session design, TLS/ingress, edge rate limiting, production secret manager, or operational approval. Access-attempt rate limiting is no longer per-process only: in staging (whenever `CONFETTI_V2_STORAGE` is not `memory`) the `/api/access` and read-guard limiters share the PostgreSQL-backed store described above (migration 006, database-clock `now()`, one atomic upsert per attempt, blocked attempts do not mutate the row, 10,000-key cap/prune with stale rows expiring within their window, and `rateLimiter` reported by `GET /api/health`), so multiple API replicas share the same limits; the memory wrapper remains only for the explicit local memory adapter. That shared DB limiter still does not replace trusted-proxy / real-IP handling (see the rate-limiting note above) or a production edge/ingress design. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed provider integration and production-readiness/cutover plan would be required before any production use. See [production-readiness.md](production-readiness.md) for the concise production gap checklist (including `npm run check:production-config` usage) and [cutover-rollback-runbook.md](cutover-rollback-runbook.md) for the rehearsal/cutover/rollback runbook — **production cutover is NOT performed**, and the API still refuses `NODE_ENV=production`.
+This remains a staging-only deployment, not a production cutover. Production startup is gated by `validateRuntimeConfig()` (not enabled by the staging Compose stack, which stays `NODE_ENV=staging` with real payments default-off); see the real-payment bridge section above. The simulator is synthetic and its outcomes are not evidence of funds received. The Lago webhook inbox above only verifies signatures and stores events durably; the admin-triggered shadow step above (or the explicitly enabled shadow worker) only projects selected verified events into the separate shadow table and never creates a live payment — the only shadow-to-live path remains the explicit, separately flag-gated admin promotion endpoint (`CONFETTI_V2_LAGO_PROMOTION`, default off, non-production only). Separately, the opt-in real-payment bridge above (`CONFETTI_V2_REAL_PAYMENTS`, default off) initiates Lago payments and projects verified events into LIVE payments; it has been tested only with fakes in this repo and must not be pointed at real Lago endpoints without the rehearsal/approval gates in the readiness and cutover docs. There is also no production compose/TLS ingress, production authentication/session design, edge rate limiting, secret-manager integration, or operational approval; the real Lago bridge has not been rehearsed against a live endpoint. Access-attempt rate limiting is no longer per-process only: in staging (whenever `CONFETTI_V2_STORAGE` is not `memory`) the `/api/access` and read-guard limiters share the PostgreSQL-backed store described above (migration 006, database-clock `now()`, one atomic upsert per attempt, blocked attempts do not mutate the row, 10,000-key cap/prune with stale rows expiring within their window, and `rateLimiter` reported by `GET /api/health`), so multiple API replicas share the same limits; the memory wrapper remains only for the explicit local memory adapter. That shared DB limiter still does not replace trusted-proxy / real-IP handling (see the rate-limiting note above) or a production edge/ingress design. Do not expose this stack as a production service or treat successful simulator outcomes as real payments. A separately reviewed production-readiness/cutover plan (including a live Lago rehearsal) would be required before any production use of the bridge. See [production-readiness.md](production-readiness.md) for the concise production gap checklist (including `npm run check:production-config` usage) and [cutover-rollback-runbook.md](cutover-rollback-runbook.md) for the rehearsal/cutover/rollback runbook — **production cutover is NOT performed**, and production startup remains gated by `validateRuntimeConfig()` with the readiness blockers (no prod compose/TLS, no Lago live rehearsal, no secret manager, no verified backup/PITR/capacity) still open.

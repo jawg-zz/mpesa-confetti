@@ -4,17 +4,24 @@ Status: **NOT production-ready.** This document is a gap checklist for
 a future, separately reviewed production effort. It does not authorise
 a deployment, and no production cutover has been performed.
 
-The application **still refuses `NODE_ENV=production`**:
-`apps/api/src/main.ts` throws during startup in production
-("Confetti v2 foundation is development-only; production startup is
-intentionally disabled."). The only supported runtime in this repo
-remains the staging Compose stack (`NODE_ENV=staging`, see
-[staging-deployment.md](staging-deployment.md)), with its
-staging-only limits: synthetic simulator outcomes are not evidence of
-funds received, there is no provider payment verification on the live
-path, and the Lago path is signature-verified inbox plus flag-gated
-shadow processing/promotion that copies already-verified fields — it
-does not verify funds with any provider.
+Production startup is now **gated, not hard-refused**:
+`apps/api/src/main.ts` calls `validateRuntimeConfig()`
+(`apps/api/src/config/runtime.ts`) at bootstrap, and booting with
+`NODE_ENV=production` succeeds only when that validation passes
+(real payments enabled, Postgres storage, strong distinct tokens,
+explicit trusted-proxy hops, configured Lago key/URL/webhook key,
+and every staging-only flag off). Real payment intake exists behind
+`CONFETTI_V2_REAL_PAYMENTS=true` (the Lago gateway bridge:
+`POST /api/pay`, `GET /api/pay/:id`, `GET /api/config`, the
+`POST /api/gateway/webhook` alias of the verified Lago webhook, the
+live-payment processor, and the reconcile worker), but it is
+**disabled by default** everywhere and no real Lago endpoint has
+been called or rehearsed from this repo. The only deployed runtime
+in this repo remains the staging Compose stack (`NODE_ENV=staging`,
+see [staging-deployment.md](staging-deployment.md)): synthetic
+simulator outcomes are not evidence of funds received, and the
+shadow path remains a signature-verified inbox plus flag-gated
+shadow processing/promotion for staging only.
 
 ## Preflight script
 
@@ -53,7 +60,9 @@ embedded password of ≥24 chars when one is present;
 `src/auth/trusted-proxy.ts`); sandbox simulator, Lago promotion, and
 the Lago shadow staging-only flags (`CONFETTI_V2_LAGO_SHADOW_PROCESSING`,
 `CONFETTI_V2_LAGO_SHADOW_WORKER`, and
-`CONFETTI_V2_LAGO_SHADOW_CORRECTION`) false/unset; and, when Lago
+`CONFETTI_V2_LAGO_SHADOW_CORRECTION`) false/unset;
+`CONFETTI_V2_REAL_PAYMENTS=true`; `LAGO_API_KEY` present and not a
+placeholder (`LAGO_URL`, when set, must be https); and, when Lago
 webhooks are enabled, a plausible base64-encoded PEM public key.
 Hops `0` is a warning, not a failure (see trusted proxy below).
 
@@ -66,9 +75,9 @@ Hops `0` is a warning, not a failure (see trusted proxy below).
 | TLS / ingress | No production compose, TLS, or ingress config in this repo; staging is plain HTTP on a chosen host port via Nginx. | Reviewed production ingress with TLS certificates/renewal, HSTS/redirect policy, and the API network-isolated behind it. The `Secure` read cookie relies on this. |
 | Database / backups | Staging PostgreSQL 16 via Compose with a named staging volume; idempotent migrations `001`–`006`. | Production database provisioning, verified backups with point-in-time recovery (PITR) tested by an actual restore, connection/manageability limits, and no reuse of the staging volume or credentials. |
 | Observability | Health endpoint, container logs; no production monitoring/alerting composition in repo. | Logs/metrics/tracing, uptime and error alerting, SSE/DB saturation signals, and an on-call owner who receives them. |
-| Rate limiting | PostgreSQL-backed shared access limiter (10 per 5 min per client key) for `/api/access` and failed read-guard attempts, plus an SSE client cap. | Edge/ingress rate limiting in addition to (not instead of) the app limiter, with the trusted-proxy settings above; capacity-tested limits. |
+| Rate limiting | PostgreSQL-backed shared access limiter (10 per 5 min per client key) for `/api/access`, failed read-guard attempts, and real-payment initiation (`POST /api/pay`, key `pay:<clientKey>`, 429 + `Retry-After`), plus an SSE client cap. | Edge/ingress rate limiting in addition to (not instead of) the app limiter, with the trusted-proxy settings above; capacity-tested limits. |
 | Migrations | Additive, idempotent `001`–`006` applied at API startup against the staging DB. | A reviewed production migration plan: rehearsal against a production-like copy, ordering/rollback, concurrent-boot behaviour, and who may run destructive changes (default: nobody without explicit approval). |
-| Lago signing / event rehearsal | Signature verification with a configured public key works in staging/smoke fixtures; no real production key or live event verified. | Provision the real Lago signing key through the secret manager, verify signature failure modes, and rehearse a live-event flow end to end in a controlled window before relying on it. |
+| Lago signing / event rehearsal | Signature verification with a configured public key works in staging/smoke fixtures; the real-payment bridge (gateway client, live processor, reconcile worker, `/api/gateway/webhook` alias) is implemented and fake-tested, but no real production Lago key, endpoint, or live event has been called or verified from this repo. | Provision the real Lago signing key through the secret manager, verify signature failure modes, and rehearse a live-event flow end to end (initiate → webhook/poll → reconcile) in a controlled window before relying on it. |
 | Promotion policy | Lago promotion (`CONFETTI_V2_LAGO_PROMOTION`) and the sandbox simulator are staging-only flags, refused in production and flagged as failures by the preflight script when on. | An explicit, approved production policy for if/when promotion may ever be enabled, by whom, with what reconciliation — or a decision that it stays disabled. Default remains off. |
 | Runbook | [cutover-rollback-runbook.md](cutover-rollback-runbook.md) exists but the cutover is **NOT performed**. | Named decision-makers/owners, rehearsed DNS/TLS cutover and rollback, and explicit approval recorded before any production DNS change (see the runbook). |
 | Capacity | Single-API staging stack; process-local SSE with no replay; no load evidence. | Capacity plan and load test for payments reads, SSE clients, webhook bursts, and DB connections at expected production scale. |
@@ -83,3 +92,8 @@ Hops `0` is a warning, not a failure (see trusted proxy below).
   production.
 - Simulator successes, shadow rows, and promoted staging rows are
   not proof of real payments received.
+- `POST /api/payments` remains the simulated draft path (unchanged
+  for staging tests); in a production real-payment deployment its
+  rows are still simulated drafts and must not be presented as real
+  payments. Public real intake is `POST /api/pay` / `GET /api/pay/:id`
+  behind `CONFETTI_V2_REAL_PAYMENTS=true`.

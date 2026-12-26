@@ -2,7 +2,7 @@ import { Pool } from 'pg';
 import { randomUUID } from 'node:crypto';
 import type { CreatePaymentRequest, PaymentStatus } from '@confetti/contracts';
 import { canTransitionPaymentStatus } from '@confetti/contracts';
-import { paymentFromRow, type InsertPromotedPaymentInput, type PaymentRepository } from './repository';
+import { paymentFromRow, type CreateLivePendingInput, type InsertPromotedPaymentInput, type PaymentRepository, type UpsertLivePaymentInput } from './repository';
 
 const PAYMENT_COLUMNS = 'id,status,method,amount_minor,currency,payer_label,is_simulated,provider_reference,created_at';
 
@@ -42,6 +42,43 @@ export class PostgresPaymentRepository implements PaymentRepository {
     const existing = await this.findByProviderReference(input.providerReference);
     if (!existing) throw new Error('promoted payment conflict: existing payment not found for provider reference');
     return existing;
+  }
+  async createLivePending(input: CreateLivePendingInput) {
+    const result = await this.pool.query(
+      `INSERT INTO confetti_v2.payments (id,status,method,amount_minor,currency,payer_label,is_simulated,provider_reference)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT (provider_reference) WHERE provider_reference IS NOT NULL DO NOTHING
+       RETURNING ${PAYMENT_COLUMNS}`,
+      [randomUUID(), 'pending', input.method, input.amountMinor, 'KES', input.payerLabel ?? null, false, input.providerReference],
+    );
+    if (result.rows[0]) return paymentFromRow(result.rows[0]);
+    const existing = await this.findByProviderReference(input.providerReference);
+    if (!existing) throw new Error('live pending payment conflict: existing payment not found for provider reference');
+    return existing;
+  }
+  async upsertLivePayment(input: UpsertLivePaymentInput) {
+    const inserted = await this.pool.query(
+      `INSERT INTO confetti_v2.payments (id,status,method,amount_minor,currency,payer_label,is_simulated,provider_reference)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT (provider_reference) WHERE provider_reference IS NOT NULL DO NOTHING
+       RETURNING ${PAYMENT_COLUMNS}`,
+      [randomUUID(), input.status, input.method, input.amountMinor, 'KES', input.payerLabel ?? null, false, input.providerReference],
+    );
+    if (inserted.rows[0]) return { payment: paymentFromRow(inserted.rows[0]), created: true, changed: true };
+
+    const existing = await this.findByProviderReference(input.providerReference);
+    if (!existing) throw new Error('live payment conflict: existing payment not found for provider reference');
+    if (existing.status === input.status || !canTransitionPaymentStatus(existing.status, input.status)) {
+      return { payment: existing, created: false, changed: false };
+    }
+    const updated = await this.pool.query(
+      `UPDATE confetti_v2.payments SET status=$2,updated_at=now() WHERE id=$1 AND status=$3 RETURNING ${PAYMENT_COLUMNS}`,
+      [existing.id, input.status, existing.status],
+    );
+    if (updated.rows[0]) return { payment: paymentFromRow(updated.rows[0]), created: false, changed: true };
+    // Concurrent transition won the race; report the current row unchanged.
+    const current = await this.findByProviderReference(input.providerReference);
+    return { payment: current ?? existing, created: false, changed: false };
   }
   async transition(id: string, status: Exclude<PaymentStatus, 'pending'>) {
     const current = await this.get(id);

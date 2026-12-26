@@ -9,6 +9,27 @@ export interface InsertPromotedPaymentInput {
   providerReference: string;
 }
 
+export interface CreateLivePendingInput {
+  providerReference: string;
+  method: PaymentMethod;
+  amountMinor: number;
+  payerLabel?: string | null;
+}
+
+export interface UpsertLivePaymentInput {
+  providerReference: string;
+  method: PaymentMethod;
+  amountMinor: number;
+  status: 'succeeded' | 'failed';
+  payerLabel?: string | null;
+}
+
+export interface UpsertLivePaymentResult {
+  payment: PaymentSummary;
+  created: boolean;
+  changed: boolean;
+}
+
 export interface PaymentRepository {
   list(): Promise<PaymentSummary[]>;
   get(id: string): Promise<PaymentSummary | null>;
@@ -16,6 +37,8 @@ export interface PaymentRepository {
   transition(id: string, status: Exclude<PaymentStatus, 'pending'>): Promise<PaymentSummary | null>;
   findByProviderReference(reference: string): Promise<PaymentSummary | null>;
   insertPromoted(input: InsertPromotedPaymentInput): Promise<PaymentSummary>;
+  createLivePending(input: CreateLivePendingInput): Promise<PaymentSummary>;
+  upsertLivePayment(input: UpsertLivePaymentInput): Promise<UpsertLivePaymentResult>;
 }
 
 export function paymentFromRow(row: Record<string, unknown>): PaymentSummary {
