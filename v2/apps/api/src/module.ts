@@ -145,7 +145,16 @@ function authorizeAdmin(authorization?: string) {
     } catch {
       throw new BadRequestException({ error: 'webhook-body-mismatch', message: 'Raw webhook body must be valid JSON matching the signed Lago event.' });
     }
-    if (!canonicalJsonEqual(parsedRawBody, event)) {
+    // Extremely deeply nested (but valid) JSON can overflow the stack
+    // in the recursive canonical comparison. Treat any thrown error
+    // as a body mismatch (400), never a 500, and do not store the body.
+    let bodyMatches = false;
+    try {
+      bodyMatches = canonicalJsonEqual(parsedRawBody, event);
+    } catch {
+      throw new BadRequestException({ error: 'webhook-body-mismatch', message: 'Raw webhook body must deeply equal the signed Lago event.' });
+    }
+    if (!bodyMatches) {
       throw new BadRequestException({ error: 'webhook-body-mismatch', message: 'Raw webhook body must deeply equal the signed Lago event.' });
     }
     // webhook_type and the dedupe key derive solely from the verified

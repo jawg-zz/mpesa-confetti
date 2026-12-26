@@ -107,6 +107,12 @@ describe('Lago JWT signature verification', () => {
     assert.deepEqual(verifyLagoSignature(sign({ data: JSON.stringify(event), iat: now - 3600 }), publicKey), event);
   });
 
+  it('rejects a present-but-malformed JWT time claim', () => {
+    assert.equal(verifyLagoSignature(sign({ data: JSON.stringify(event), exp: 'soon' }), publicKey), null);
+    assert.equal(verifyLagoSignature(sign({ data: JSON.stringify(event), nbf: 'soon' }), publicKey), null);
+    assert.equal(verifyLagoSignature(sign({ data: JSON.stringify(event), iat: 'soon' }), publicKey), null);
+  });
+
   it('accepts a token with valid exp, nbf, and iat together', () => {
     const now = Math.floor(Date.now() / 1000);
     const token = sign({ data: JSON.stringify(event), exp: now + 3600, nbf: now - 60, iat: now - 60 });

@@ -68,10 +68,11 @@ in `apps/api/src/main.ts`; a missing raw body returns 400) and:
   decoded (verified) event. Optional JWT time claim checks are
   applied only when the corresponding claim is present, and only
   after the signature has verified: an `exp` in the past, an `nbf`
-  in the future (60s skew), or an `iat` in the future (60s skew)
-  returns 401; missing time claims do not by themselves invalidate
-  an otherwise valid token. Missing, malformed, wrong-algorithm, or
-  tampered signatures return 401.
+  in the future (60s skew), an `iat` in the future (60s skew), or any
+  of those claims present but malformed returns 401; missing time
+  claims do not by themselves invalidate an otherwise valid token.
+  Missing, malformed, wrong-algorithm, or tampered signatures
+  return 401.
 - `X-Lago-Signature-Algorithm` — defaults to `jwt` when absent; any
   other (non-jwt) value is rejected with 401.
 - `X-Lago-Unique-Key` — accepted for compatibility, but it is **not
@@ -82,9 +83,11 @@ in `apps/api/src/main.ts`; a missing raw body returns 400) and:
 Body-equality verification: the raw request body is parsed as JSON
 and must be deeply equal (order-insensitive canonical JSON equality)
 to the object decoded from the verified JWT `payload.data`. Malformed
-JSON is rejected with 400, and any mismatch is rejected with
-`400 {"error":"webhook-body-mismatch"}`. Only the verified JWT event
-is stored — never the raw body as a substitute for it.
+JSON is rejected with 400, and any mismatch — including a canonical
+comparison that cannot complete, such as on extremely deeply nested
+JSON — is rejected with `400 {"error":"webhook-body-mismatch"}` and
+nothing is stored. Only the verified JWT event is stored — never
+the raw body as a substitute for it.
 
 Canonical-payload dedupe: `webhook_type` is derived solely from the
 verified event (never from the raw body or headers), and the dedupe
