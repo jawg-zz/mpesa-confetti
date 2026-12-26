@@ -36,6 +36,12 @@ Content-Type: application/json
 
 `status` may be `succeeded` or `failed`; every v2 payment draft returns `isSimulated: true`, and the simulator only writes a chosen local state transition to the v2 database. It does not initiate or verify a payment, and it does not call M-Pesa, Paystack, Lago, or any other payment/billing provider. It is not a real payment flow or a payment-provider integration. The route returns 404 unless its explicit staging/development flag is enabled and is always disabled in production mode. The staging admin secret is required for simulation.
 
+### Live payment updates
+
+`GET /api/payments/events` is a server-sent event stream. It emits a named `payment` event after a draft is created or its status changes, plus a 15-second `ping` heartbeat. The browser treats each event as an invalidation signal and re-fetches `GET /api/payments`; the API stays authoritative. Five-second polling remains as a fallback if the stream is unavailable.
+
+The stream is process-local and in-memory: it has no replay history and does not coordinate across API replicas. That is sufficient for the single-API staging stack, but a multi-replica deployment would need a shared broker or PostgreSQL `LISTEN`/`NOTIFY`.
+
 ## Local checks
 
 From `v2/`:

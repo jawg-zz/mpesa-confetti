@@ -20,10 +20,12 @@ function usePayments(onSuccess?: (batch: PaymentSummary[]) => void) {
   useEffect(() => {
     let active: AbortController | undefined;
     let disposed = false;
+    let queued = false;
     const seen = new Set<string>();
     let initialized = false;
     async function load() {
-      if (active || document.hidden || disposed) return;
+      if (document.hidden || disposed) return;
+      if (active) { queued = true; return; }
       const request = active = new AbortController();
       const timeout = window.setTimeout(() => request.abort(), 9000);
       setBusy(true);
@@ -52,17 +54,24 @@ function usePayments(onSuccess?: (batch: PaymentSummary[]) => void) {
       } finally {
         clearTimeout(timeout);
         active = undefined;
-        if (!disposed) setBusy(false);
+        if (!disposed) {
+          setBusy(false);
+          if (queued) { queued = false; void load(); }
+        }
       }
     }
     refresh.current = load;
     void load();
     const timer = setInterval(load, 5000);
+    const source = typeof EventSource === 'undefined' ? undefined : new EventSource('/api/payments/events');
+    const onUpdate = () => { void load(); };
+    source?.addEventListener('payment', onUpdate);
     document.addEventListener('visibilitychange', load);
     return () => {
       disposed = true;
       active?.abort();
       clearInterval(timer);
+      source?.close();
       document.removeEventListener('visibilitychange', load);
     };
   }, [onSuccess]);

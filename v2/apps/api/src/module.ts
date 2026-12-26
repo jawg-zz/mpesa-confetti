@@ -1,7 +1,10 @@
-import { Module, Controller, Get, Injectable, Post, Body, Headers, Param, UnauthorizedException, BadRequestException, NotFoundException, ConflictException, OnModuleDestroy } from '@nestjs/common';
+import { Module, Controller, Get, Injectable, Post, Body, Headers, Param, Sse, UnauthorizedException, BadRequestException, NotFoundException, ConflictException, OnModuleDestroy } from '@nestjs/common';
+import type { MessageEvent } from '@nestjs/common';
+import type { Observable } from 'rxjs';
 import { Pool } from 'pg';
 import { validateCreatePayment, type CreatePaymentRequest, type PaymentStatus } from '@confetti/contracts';
 import { hasValidBearer } from './auth/bearer';
+import { PaymentEvents } from './payments/events';
 import { MemoryPaymentRepository } from './payments/memory.repository';
 import { PostgresPaymentRepository } from './payments/postgres.repository';
 import { applyV2Migrations } from './payments/migrations';
@@ -15,11 +18,20 @@ const pool = memoryStorage ? null : new Pool({ connectionString: process.env.DAT
 
 @Injectable()
 class PaymentsService implements OnModuleDestroy {
-  constructor(private readonly payments: PaymentRepository) {}
+  constructor(private readonly payments: PaymentRepository, private readonly events: PaymentEvents) {}
   list() { return this.payments.list(); }
   get(id: string) { return this.payments.get(id); }
-  create(request: CreatePaymentRequest) { return this.payments.create(request); }
-  transition(id: string, status: Exclude<PaymentStatus, 'pending'>) { return this.payments.transition(id, status); }
+  async create(request: CreatePaymentRequest) {
+    const payment = await this.payments.create(request);
+    this.events.publish(payment);
+    return payment;
+  }
+  async transition(id: string, status: Exclude<PaymentStatus, 'pending'>) {
+    const payment = await this.payments.transition(id, status);
+    if (payment) this.events.publish(payment);
+    return payment;
+  }
+  stream(): Observable<MessageEvent> { return this.events.stream(); }
   async onModuleDestroy() { await pool?.end(); }
 }
 
@@ -31,6 +43,7 @@ function authorizeAdmin(authorization?: string) {
 @Controller('payments') class PaymentsController {
   constructor(private readonly payments: PaymentsService) {}
   @Get() list() { return this.payments.list(); }
+  @Sse('events') events(): Observable<MessageEvent> { return this.payments.stream(); }
   @Get(':id') async get(@Param('id') id: string) {
     const payment = await this.payments.get(id);
     if (!payment) throw new NotFoundException({ error: 'payment-not-found' });
@@ -76,5 +89,5 @@ const repositoryProvider = {
 };
 @Module({
   controllers: [HealthController, PaymentsController, AdminController],
-  providers: [repositoryProvider, migrationProvider, { provide: PaymentsService, useFactory: (repo: PaymentRepository) => new PaymentsService(repo), inject: [PAYMENT_REPOSITORY] }],
+  providers: [repositoryProvider, migrationProvider, PaymentEvents, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }],
 }) export class AppModule {}
