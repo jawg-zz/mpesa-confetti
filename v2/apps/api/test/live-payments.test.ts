@@ -258,6 +258,90 @@ describe('live payment repository upserts (PostgreSQL parameterization)', () => 
 });
 
 describe('LivePaymentProcessor', () => {
+  function settledCredit() {
+    return {
+      webhook_type: 'invoice.payment_status_updated',
+      invoice: {
+        lago_id: 'inv-c2b', invoice_type: 'credit', currency: 'KES', status: 'finalized', payment_status: 'succeeded',
+        total_amount_cents: 12500, total_paid_amount_cents: 12500, created_at: isoDaysAgo(1),
+        fees: [{ item: { code: 'credit' } }],
+        customer: {
+          name: 'M-Pesa 254712345678', phone: '254712345678',
+          billing_configuration: { payment_provider: 'mpesa', payment_provider_code: 'mpesa' },
+        },
+      },
+    };
+  }
+
+  it('publishes settled C2B immediately, once across invoice replay and the methodless paired payment', async () => {
+    const { inbox, results } = recordingInbox();
+    const payments = new MemoryPaymentRepository();
+    const { events, published } = capturingEvents();
+    const processor = new LivePaymentProcessor(inbox, payments, events);
+    const payload = settledCredit();
+    const event = { provider: 'lago', webhookType: payload.webhook_type, payload };
+    await inbox.enqueue({ ...event, uniqueKey: 'first' });
+    assert.equal((await processor.processPending()).created, 1);
+    const live = await payments.findByProviderReference('inv-c2b');
+    assert.ok(live);
+    assert.equal(live.method, 'mpesa');
+    assert.equal(live.amountMinor, 12500);
+    assert.equal(live.isSimulated, false);
+    assert.equal(live.createdAt, payload.invoice.created_at);
+    assert.equal(live.payerLabel, '+254 7••• •••678');
+    assert.deepEqual(published, [{ id: live.id, status: 'succeeded' }]);
+    await inbox.enqueue({ ...event, uniqueKey: 'replay' });
+    await inbox.enqueue({ provider: 'lago', webhookType: 'payment.succeeded', payload: {
+      webhook_type: 'payment.succeeded', payment: {
+        lago_id: 'pay-c2b', lago_payable_id: 'inv-c2b', payable_type: 'Invoice', payment_status: 'succeeded',
+        amount_cents: 12500, amount_currency: 'KES', payment_method: null,
+      },
+    } });
+    await processor.processPending();
+    assert.deepEqual(results, ['live-payment-created', 'duplicate', 'ignored:missing-method']);
+    assert.equal((await payments.list()).length, 1);
+    assert.equal(published.length, 1);
+  });
+
+  it('keeps an explicit card method ahead of the M-Pesa billing default', async () => {
+    const { inbox } = recordingInbox();
+    const payments = new MemoryPaymentRepository();
+    const { events, published } = capturingEvents();
+    const base = settledCredit();
+    await inbox.enqueue({ provider: 'lago', webhookType: base.webhook_type,
+      payload: { ...base, invoice: { ...base.invoice, payment_method: { type: 'card' } } } });
+    await new LivePaymentProcessor(inbox, payments, events).processPending();
+    assert.equal((await payments.findByProviderReference('inv-c2b'))?.method, 'card');
+    assert.equal(published.length, 1);
+  });
+
+  it('does not infer M-Pesa from partial, generic, unknown or conflicting credit events or an existing card', async () => {
+    const { inbox, results } = recordingInbox();
+    const payments = new MemoryPaymentRepository();
+    const { events, published } = capturingEvents();
+    const processor = new LivePaymentProcessor(inbox, payments, events);
+    await payments.createLivePending({ providerReference: 'inv-card', method: 'card', amountMinor: 12500, payerLabel: 'Card' });
+    const base = settledCredit();
+    const variants = [
+      { total_paid_amount_cents: 12499 }, { total_paid_amount_cents: undefined }, { status: 'draft' },
+      { invoice_type: 'subscription' }, { fees: [{ item: { code: 'other' } }] }, { customer: {} },
+      { customer: { billing_configuration: { payment_provider: 'mpesa', payment_provider_code: 'paystack' } } },
+      { customer: { billing_configuration: { payment_provider_code: 'mpesa' } } },
+      { payment_method: 'unknown' }, { payment_method: { provider_type: 'stripe' } },
+      { payment_provider_code: 'paystack' }, { payment: { method: 'card' } }, { lago_id: 'inv-card' },
+    ].map(invoice => ({ ...base, invoice: { ...base.invoice, ...invoice } }));
+    const cases = [...variants, { ...base, webhook_type: 'payment.succeeded' },
+      { ...base, payment: { payment_provider_type: 'paystack' } }, { ...base, method: 'unknown' }];
+    for (const payload of cases) {
+      await inbox.enqueue({ provider: 'lago', webhookType: payload.webhook_type, payload });
+    }
+    assert.equal((await processor.processPending(cases.length)).ignored, cases.length);
+    assert.deepEqual(results, cases.map(() => 'ignored:missing-method'));
+    assert.equal((await payments.list()).length, 1);
+    assert.equal((await payments.findByProviderReference('inv-card'))?.status, 'pending');
+    assert.equal(published.length, 0);
+  });
+
   it('turns a succeeded verified event into exactly one live payment with SSE', async () => {
     const { inbox, results } = recordingInbox();
     const payments = new MemoryPaymentRepository();

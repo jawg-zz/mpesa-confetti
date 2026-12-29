@@ -25,6 +25,31 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+// A customer default is not transaction evidence. Use it only for the
+// verified, fully settled C2B credit invoice without a separate transaction.
+function isSettledMpesaCredit(payload: unknown): boolean {
+  if (!isRecord(payload) || payload.webhook_type !== 'invoice.payment_status_updated' || !isRecord(payload.invoice)) return false;
+  const { invoice } = payload;
+  if (typeof invoice.lago_id !== 'string' || !invoice.lago_id.trim()
+    || invoice.invoice_type !== 'credit' || invoice.currency !== 'KES'
+    || invoice.status !== 'finalized' || invoice.payment_status !== 'succeeded'
+    || invoice.total_paid_amount_cents !== invoice.total_amount_cents) return false;
+
+  const fee = Array.isArray(invoice.fees) ? invoice.fees[0] : null;
+  if (!isRecord(fee) || !isRecord(fee.item) || fee.item.code !== 'credit') return false;
+  const billing = isRecord(invoice.customer) ? invoice.customer.billing_configuration : null;
+  if (!isRecord(billing) || billing.payment_provider !== 'mpesa' || billing.payment_provider_code !== 'mpesa') return false;
+
+  for (const source of [payload, invoice]) {
+    if (source.payment != null || (source.payments != null && (!Array.isArray(source.payments) || source.payments.length))) return false;
+    for (const key of ['method', 'payment_method', 'payment_method_type', 'payment_type', 'provider', 'provider_type',
+      'provider_code', 'provider_name', 'payment_provider', 'payment_provider_type', 'payment_provider_code', 'payment_provider_name']) {
+      if (source[key] != null && source[key] !== 'mpesa') return false;
+    }
+  }
+  return true;
+}
+
 /** Provider invoice time from a verified event payload; first valid source wins, invalid/future/absurd values are ignored. */
 function createdAtFromPayload(payload: unknown): string | undefined {
   if (!isRecord(payload)) return undefined;
@@ -107,7 +132,12 @@ export class LivePaymentProcessor {
           counts.ignored += 1;
           continue;
         }
-        if (!candidate.method) {
+        let resolvedMethod = candidate.method;
+        if (!resolvedMethod && isSettledMpesaCredit(row.payload)) {
+          const existing = await this.payments.findByProviderReference(candidate.providerReference);
+          if (!existing || existing.method === 'mpesa') resolvedMethod = 'mpesa';
+        }
+        if (!resolvedMethod) {
           await this.inbox.markProcessed(row.id, 'ignored:missing-method', 'missing-method');
           counts.ignored += 1;
           continue;
@@ -117,7 +147,7 @@ export class LivePaymentProcessor {
           counts.ignored += 1;
           continue;
         }
-        const method = candidate.method === 'card' ? 'card' : 'mpesa';
+        const method = resolvedMethod === 'card' ? 'card' : 'mpesa';
         const candidateLabel = candidate.payerLabel && !isRawMpesaPayerName(candidate.payerLabel) ? candidate.payerLabel : null;
         const payerLabel = candidateLabel ?? payerLabelFromPayload(row.payload);
         const createdAt = createdAtFromPayload(row.payload);
