@@ -420,6 +420,36 @@ export class LagoGatewayClient {
     return unwrap(body, 'invoice') as LagoInvoice;
   }
 
+  async listInvoicePage(page: number) {
+    if (!Number.isSafeInteger(page) || page < 1) throw new Error('invalid-page');
+    const body = await this.request<unknown>('GET', `/invoices?per_page=100&page=${page}`);
+    if (!isRecord(body) || !Array.isArray(body.invoices) || body.invoices.length > 100
+      || !body.invoices.every(isRecord) || !isRecord(body.meta)) throw new Error('invalid-invoice-page');
+    const invoices = body.invoices, meta = body.meta;
+    const totalPages = meta.total_pages;
+    if (meta.current_page !== page || typeof totalPages !== 'number' || !Number.isSafeInteger(totalPages)
+      || totalPages < 0 || page > Math.max(1, totalPages)) throw new Error('invalid-invoice-page');
+    const more = page < totalPages;
+    if (('next_page' in meta && meta.next_page !== (more ? page + 1 : null))
+      || ('prev_page' in meta && meta.prev_page !== (page === 1 ? null : page - 1))
+      || (!invoices.length && (more || page !== 1)) || (invoices.length && !totalPages)) {
+      throw new Error('invalid-invoice-page');
+    }
+    // Lago may cap per_page below the requested 100. Validate the implied
+    // page size against total_count, including a short final page.
+    let pageSize = more ? invoices.length : undefined;
+    if ('total_count' in meta) {
+      const count = meta.total_count;
+      if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) throw new Error('invalid-invoice-page');
+      if (page > 1 && !more) pageSize = (count - invoices.length) / (page - 1);
+      if (pageSize === undefined ? count !== invoices.length
+        : !Number.isInteger(pageSize) || pageSize < invoices.length || pageSize > 100 || Math.ceil(count / pageSize) !== totalPages) {
+        throw new Error('invalid-invoice-page');
+      }
+    }
+    return { invoices: invoices as LagoInvoice[], more, totalPages, pageSize };
+  }
+
   async listInvoices(): Promise<LagoInvoice[]> {
     const body = await this.request<unknown>('GET', '/invoices?per_page=100');
     if (Array.isArray(body)) return body as LagoInvoice[];
@@ -475,7 +505,7 @@ export class LagoGatewayClient {
       }, this.timeoutMs);
     });
 
-    let response: LagoFetchResponseLike;
+    let response: LagoFetchResponseLike | undefined;
     try {
       const responsePromise = Promise.resolve().then(() => this.fetchImpl(url, init));
       response = await Promise.race([responsePromise, timeoutPromise]);
@@ -486,7 +516,7 @@ export class LagoGatewayClient {
       }
       throw new LagoGatewayError(0, 'lago-request-failed', 'Lago gateway request failed.');
     } finally {
-      if (timer) clearTimeout(timer);
+      if (!response && timer) clearTimeout(timer);
     }
 
     const status = typeof response?.status === 'number' ? response.status : response?.ok ? 200 : 500;
@@ -494,18 +524,20 @@ export class LagoGatewayClient {
     let parsed: unknown = null;
     if (typeof response?.json === 'function') {
       try {
-        parsed = await response.json();
+        parsed = await Promise.race([response.json(), timeoutPromise]);
       } catch {
         parsed = null;
       }
     } else if (typeof response?.text === 'function') {
       try {
-        const text = await response.text();
+        const text = await Promise.race([response.text(), timeoutPromise]);
         parsed = text ? (JSON.parse(text) as unknown) : null;
       } catch {
         parsed = null;
       }
     }
+    if (timer) clearTimeout(timer);
+    if (timedOut) throw new LagoGatewayError(0, 'lago-timeout', 'Lago gateway request timed out.');
     if (!ok) {
       const { code, message, details } = errorDetails(status, parsed);
       throw new LagoGatewayError(status, code, message, details);

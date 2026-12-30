@@ -17,6 +17,11 @@ export interface CreateLivePendingInput {
 }
 
 export interface UpsertLivePaymentInput {
+  /** Claimed verified webhook only; never a request field or transaction ID. */
+  inboxId?: number | string;
+  source?: 'webhook' | 'poll' | 'reconciliation';
+  settledAt?: string;
+  transaction?: string;
   providerReference: string;
   method: PaymentMethod;
   amountMinor: number;
@@ -58,6 +63,8 @@ export interface PaymentRepository {
   findByProviderReference(reference: string): Promise<PaymentSummary | null>;
   insertPromoted(input: InsertPromotedPaymentInput): Promise<PaymentSummary>;
   createLivePending(input: CreateLivePendingInput): Promise<PaymentSummary>;
+  /** True only when the signed conflict and its inbox outcome committed together. */
+  quarantineWebhookConflict?(inboxId: number | string): Promise<boolean>;
   upsertLivePayment(input: UpsertLivePaymentInput): Promise<UpsertLivePaymentResult>;
 }
 
@@ -68,4 +75,14 @@ export function paymentFromRow(row: Record<string, unknown>): PaymentSummary {
     isSimulated: row.is_simulated === undefined ? true : Boolean(row.is_simulated),
     createdAt: new Date(String(row.created_at)).toISOString(),
   };
+}
+
+export class SettlementConflict extends Error {
+  constructor() { super('settlement-conflict'); }
+}
+
+export function assertCompatible(existing: PaymentSummary, input: UpsertLivePaymentInput) {
+  if (existing.isSimulated || existing.amountMinor !== input.amountMinor || existing.method !== input.method || existing.currency !== 'KES') {
+    throw new SettlementConflict();
+  }
 }

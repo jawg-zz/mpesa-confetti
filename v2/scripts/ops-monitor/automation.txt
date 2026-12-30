@@ -1,0 +1,25 @@
+const allowed = ['configuration', 'dokploy', 'monitor', 'metrics', 'backlog', 'failed', 'stalled',
+  'ignored-success', 'exceptions', 'reconciliation-only', 'reconciliation-failed', 'stale', 'scan-incomplete',
+  'outbox-dead', 'outbox-overdue', 'outbox-excluded', 'lago', 'api', 'sse'];
+let incident = 'monitor';
+try {
+  const r = await exec({command:'node /opt/confetti-v2/v2/scripts/ops-monitor/runner.mjs', awaitResults:true, yieldMs:35000, timeoutSeconds:35});
+  const body = String(r?.aggregated ?? '').trim();
+  if (r?.status === 'completed' && r.exitCode === 0 && typeof r.aggregated === 'string' && body.length <= 512) {
+    const data = JSON.parse(body);
+    const alerts = data.alerts;
+    if (Array.isArray(alerts) && data.ok === (alerts.length === 0) &&
+        alerts.every(code => allowed.includes(code)) && new Set(alerts).size === alerts.length &&
+        body === JSON.stringify({ok: data.ok, alerts})) {
+      incident = alerts.slice().sort().join(', ');
+    }
+  }
+} catch { /* Never forward raw output or exceptions. */ }
+const prev = trigger.state;
+const state = {incident};
+if (prev?.incident === incident) return {state};
+if (incident) return {notify: 'Confetti v2 production delivery alert: ' + incident, state};
+if (typeof prev?.incident === 'string' && prev.incident && prev.incident.split(', ').every(code => allowed.includes(code))) {
+  return {notify: 'Confetti v2 production delivery recovered.', state};
+}
+return {state};

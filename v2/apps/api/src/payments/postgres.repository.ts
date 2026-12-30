@@ -1,13 +1,17 @@
-import { Pool } from 'pg';
+import { transaction } from '../operations/store';
+import { quarantineClaimedConflict } from './confirmation-hook';
+import { Pool, type PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import type { CreatePaymentRequest, PaymentStatus } from '@confetti/contracts';
 import { canTransitionPaymentStatus } from '@confetti/contracts';
-import { normalizeLivePaymentCreatedAt, paymentFromRow, type CreateLivePendingInput, type InsertPromotedPaymentInput, type PaymentRepository, type UpsertLivePaymentInput } from './repository';
+import { assertCompatible, SettlementConflict, normalizeLivePaymentCreatedAt, paymentFromRow, type CreateLivePendingInput, type InsertPromotedPaymentInput, type PaymentRepository, type UpsertLivePaymentInput } from './repository';
 
 const PAYMENT_COLUMNS = 'id,status,method,amount_minor,currency,payer_label,is_simulated,provider_reference,created_at';
 
+export type ConfirmationHook = (tx: PoolClient, paymentId: string, inboxId?: number | string) => Promise<void>;
+
 export class PostgresPaymentRepository implements PaymentRepository {
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly pool: Pool, private readonly onConfirmation?: ConfirmationHook) {}
   async list() {
     const result = await this.pool.query('SELECT id,status,method,amount_minor,payer_label,is_simulated,created_at FROM confetti_v2.payments ORDER BY created_at DESC');
     return result.rows.map(paymentFromRow);
@@ -56,7 +60,12 @@ export class PostgresPaymentRepository implements PaymentRepository {
     if (!existing) throw new Error('live pending payment conflict: existing payment not found for provider reference');
     return existing;
   }
+  async quarantineWebhookConflict(inboxId: number | string) {
+    if (!this.onConfirmation) return false; // same activation gate as the canonical hook
+    return transaction(this.pool, tx => quarantineClaimedConflict(tx,inboxId));
+  }
   async upsertLivePayment(input: UpsertLivePaymentInput) {
+    if (input.status === 'succeeded' && input.source) return this.confirm(input);
     const providedCreatedAt = normalizeLivePaymentCreatedAt(input.createdAt);
     // When createdAt is omitted, keep the original INSERT (DB default
     // now()) and UPDATE exactly; when provided, bind it as $9 / $4.
@@ -79,6 +88,7 @@ export class PostgresPaymentRepository implements PaymentRepository {
 
     const existing = await this.findByProviderReference(input.providerReference);
     if (!existing) throw new Error('live payment conflict: existing payment not found for provider reference');
+    assertCompatible(existing, input);
     const statusChanged = existing.status !== input.status && canTransitionPaymentStatus(existing.status, input.status);
     // Earlier-of rule: provided createdAt only moves created_at
     // backwards, correcting wrongly-imported history without moving a
@@ -100,6 +110,55 @@ export class PostgresPaymentRepository implements PaymentRepository {
     // Concurrent transition won the race; report the current row unchanged.
     const current = await this.findByProviderReference(input.providerReference);
     return { payment: current ?? existing, created: false, changed: false };
+  }
+  // The invoice lock serializes concurrent webhook, polling and reconciliation
+  // writes. Bind transaction evidence and provenance in the same commit.
+  private async confirm(input: UpsertLivePaymentInput) {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const createdAt = normalizeLivePaymentCreatedAt(input.createdAt) ?? null;
+      const settledAt = normalizeLivePaymentCreatedAt(input.settledAt) ?? null;
+      const inserted = await client.query(
+        `INSERT INTO confetti_v2.payments
+           (id,status,method,amount_minor,payer_label,is_simulated,provider_reference,created_at,
+            first_confirmed_at,confirmation_source,settled_at,provider_transaction)
+         VALUES ($1,'succeeded',$2,$3,$4,false,$5,coalesce($6::timestamptz,now()),now(),$7,$8,$9)
+         ON CONFLICT (provider_reference) WHERE provider_reference IS NOT NULL DO NOTHING RETURNING ${PAYMENT_COLUMNS}`,
+        [randomUUID(), input.method, input.amountMinor, input.payerLabel ?? null, input.providerReference,
+          createdAt, input.source, settledAt, input.transaction ?? null]);
+      const created = !!inserted.rows[0];
+      let row = inserted.rows[0];
+      let changed = created;
+      if (!created) {
+        [row] = (await client.query(`SELECT ${PAYMENT_COLUMNS},provider_transaction,settled_at FROM confetti_v2.payments
+          WHERE provider_reference=$1 FOR UPDATE`, [input.providerReference])).rows;
+        if (!row) throw new Error('missing-payment');
+        assertCompatible(paymentFromRow(row), input);
+        if (row.provider_transaction && input.transaction && row.provider_transaction !== input.transaction) throw new SettlementConflict();
+        changed = row.status !== 'succeeded' || (!!createdAt && Date.parse(createdAt) < row.created_at.getTime());
+        if (changed || (!row.provider_transaction && input.transaction) || (!row.settled_at && settledAt)) {
+          [row] = (await client.query(`UPDATE confetti_v2.payments SET status='succeeded',updated_at=now(),
+            created_at=least(created_at,$2::timestamptz),
+            first_confirmed_at=CASE WHEN status='succeeded' THEN first_confirmed_at ELSE now() END,
+            confirmation_source=CASE WHEN status='succeeded' THEN confirmation_source ELSE $3 END,
+            settled_at=coalesce(settled_at,$4),provider_transaction=coalesce(provider_transaction,$5)
+            WHERE id=$1 RETURNING ${PAYMENT_COLUMNS}`,
+          [row.id, createdAt, input.source, settledAt, input.transaction ?? null])).rows;
+        }
+      }
+      // Verified duplicate events may add the first authoritative merchant
+      // proof even when no public payment field changes. Never publish before commit.
+      await this.onConfirmation?.(client, row.id, input.source === 'webhook' ? input.inboxId : undefined);
+      await client.query('COMMIT');
+      return { created, changed, payment: paymentFromRow(row) };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if ((error as { constraint?: string }).constraint === 'payments_transaction_unique') throw new SettlementConflict();
+      throw error;
+    } finally {
+      client.release();
+    }
   }
   async transition(id: string, status: Exclude<PaymentStatus, 'pending'>) {
     const current = await this.get(id);

@@ -1,3 +1,11 @@
+import type { CanActivate, ExecutionContext } from '@nestjs/common';
+import { cookieName } from './operations/accounts';
+import { FulfilmentController, FulfilmentGuard, FulfilmentRuntime, fulfilmentProvider } from './fulfilment/nest';
+import { confirmationHook } from './payments/confirmation-hook';
+import { OperationsModule } from './operations';
+import { Header } from '@nestjs/common';
+import { DeliveryStore } from './payments/delivery-store';
+import { deliveryExceptions, deliveryHealth } from './payments/delivery-health';
 import { Module, Controller, Delete, Get, Injectable, Patch, Post, Body, Headers, Param, Req, Res, Sse, HttpCode, UnauthorizedException, BadRequestException, NotFoundException, ConflictException, InternalServerErrorException, ServiceUnavailableException, HttpException, OnModuleDestroy, UseGuards, Inject } from '@nestjs/common';
 import type { MessageEvent } from '@nestjs/common';
 import type { Observable } from 'rxjs';
@@ -6,7 +14,7 @@ import { validateCreatePayment, type CreatePaymentRequest, type PaymentStatus } 
 import { hasValidBearer } from './auth/bearer';
 import { AccessAttemptLimiter, SHARED_ACCESS_LIMITER, accessClientKey, accessRateLimiterBackend, type AccessAttemptRequestLike, type SharedAccessLimiter } from './auth/access-attempt-limiter';
 import { createSharedAccessLimiter } from './auth/postgres-access-limiter';
-import { ReadAccessGuard, buildClearedReadAccessCookie, buildReadAccessCookie, getReadToken, matchesReadToken, type AccessResponseLike } from './auth/read-access.guard';
+import { READ_ACCESS_COOKIE, ReadAccessGuard, buildClearedReadAccessCookie, buildReadAccessCookie, getReadToken, matchesReadToken, type AccessResponseLike } from './auth/read-access.guard';
 import { DEFAULT_TRUSTED_PROXY_HOPS, TRUSTED_PROXY_HOPS_TOKEN, resolveTrustedProxyHops } from './auth/trusted-proxy';
 import { PaymentEvents } from './payments/events';
 import { MemoryPaymentRepository } from './payments/memory.repository';
@@ -38,6 +46,7 @@ const memoryStorage = process.env.CONFETTI_V2_STORAGE === 'memory';
 if (!memoryStorage && !process.env.DATABASE_URL) throw new Error('DATABASE_URL is required unless the explicit local memory test adapter is selected.');
 if (memoryStorage && process.env.NODE_ENV === 'staging') throw new Error('The in-memory adapter is forbidden in staging; configure PostgreSQL.');
 const pool = memoryStorage ? null : new Pool({ connectionString: process.env.DATABASE_URL });
+const deliveryStore = new DeliveryStore(pool ?? undefined);
 // Single resolved trusted-proxy hop count shared by ReadAccessGuard,
 // AccessController, and GET /api/health (see auth/trusted-proxy.ts).
 const trustedProxyHops = resolveTrustedProxyHops();
@@ -95,6 +104,20 @@ function authorizeAdmin(authorization?: string) {
   if (!hasValidBearer(authorization, process.env.CONFETTI_V2_ADMIN_TOKEN)) throw new UnauthorizedException({ error: 'unauthorized', message: 'A configured v2 admin bearer token is required.' });
 }
 
+// Defense in depth if the flag changes after a legacy process has booted.
+// The actual ingress boundary is controller registration below, not a cookie.
+@Injectable()
+export class LegacyFeedGuard implements CanActivate {
+  canActivate(context: ExecutionContext) {
+    if (process.env.CONFETTI_V2_OPERATIONS_ENABLED !== 'true') return true;
+    if (!getReadToken()) throw new ServiceUnavailableException();
+    const request = context.switchToHttp().getRequest<{ headers: { cookie?: string } }>();
+    return !request.headers.cookie?.split(';').some(part =>
+      part.trim().startsWith(`${cookieName}=`) || part.trim().startsWith(`${READ_ACCESS_COOKIE}=`));
+  }
+}
+
+@UseGuards(LegacyFeedGuard)
 @Controller('access') export class AccessController {
   constructor(@Inject(SHARED_ACCESS_LIMITER) private readonly accessAttemptLimiter: SharedAccessLimiter | AccessAttemptLimiter, @Inject(TRUSTED_PROXY_HOPS_TOKEN) private readonly trustedProxyHops: number = DEFAULT_TRUSTED_PROXY_HOPS) {}
   @Post() @HttpCode(200) async access(@Body() body: unknown, @Req() request: AccessAttemptRequestLike, @Res({ passthrough: true }) response: AccessResponseLike): Promise<{ required: boolean; unlocked: boolean }> {
@@ -122,7 +145,7 @@ function authorizeAdmin(authorization?: string) {
   constructor(@Inject(SHARED_ACCESS_LIMITER) private readonly sharedAccessLimiter?: SharedAccessLimiter | AccessAttemptLimiter, @Inject(TRUSTED_PROXY_HOPS_TOKEN) private readonly trustedProxyHops: number = DEFAULT_TRUSTED_PROXY_HOPS) {}
   @Get() health() { return { status: 'ok', mode: memoryStorage ? 'development' : (process.env.NODE_ENV || 'development'), realPayments: realPaymentsEnabled(), rateLimiter: accessRateLimiterBackend(this.sharedAccessLimiter, memoryStorage ? 'memory' : 'postgres'), trustProxyHops: this.trustedProxyHops }; }
 }
-@UseGuards(ReadAccessGuard)
+@UseGuards(LegacyFeedGuard, ReadAccessGuard)
 @Controller('payments') class PaymentsController {
   constructor(@Inject(PaymentsService) private readonly payments: PaymentsService) {}
   @Get() list() { return this.payments.list(); }
@@ -152,7 +175,17 @@ function authorizeAdmin(authorization?: string) {
     return payment;
   }
 }
-@Controller('admin') class AdminController {
+@Controller('admin') export class AdminController {
+  @Get('delivery-health') @Header('Cache-Control', 'no-store')
+  delivery(@Headers('authorization') authorization?: string) {
+    authorizeAdmin(authorization);
+    return deliveryHealth(deliveryStore, realPaymentsEnabled()).then(report => ({ ...report, readProtected: !!getReadToken() }));
+  }
+  @Get('reconciliation-exceptions') @Header('Cache-Control', 'no-store')
+  exceptions(@Headers('authorization') authorization?: string) {
+    authorizeAdmin(authorization);
+    return deliveryExceptions(deliveryStore);
+  }
   constructor(@Inject(WebhookInboxService) private readonly webhookInbox: WebhookInboxService, @Inject(ShadowPaymentsService) private readonly shadowPayments: ShadowPaymentsService, @Inject(ShadowPromotionService) private readonly shadowPromotion: ShadowPromotionService) {}
   @Get('status') status(@Headers('authorization') authorization?: string) {
     authorizeAdmin(authorization);
@@ -372,10 +405,11 @@ const shadowPaymentRepositoryProvider = {
 };
 const repositoryProvider = {
   provide: PAYMENT_REPOSITORY,
-  useFactory: (_migrationsReady: boolean): PaymentRepository => memoryStorage
+  useFactory: (_migrationsReady: boolean, runtime: FulfilmentRuntime): PaymentRepository => memoryStorage
     ? new MemoryPaymentRepository()
-    : new PostgresPaymentRepository(pool!),
-  inject: ['V2_MIGRATIONS_READY'],
+    : new PostgresPaymentRepository(pool!, process.env.CONFETTI_V2_OPERATIONS_ENABLED === 'true'
+      ? confirmationHook(runtime) : undefined),
+  inject: ['V2_MIGRATIONS_READY', FulfilmentRuntime],
 };
 // Shared access limiter: PostgreSQL-backed whenever CONFETTI_V2_STORAGE
 // is not the explicit memory adapter (memoryStorage), otherwise the
@@ -411,7 +445,7 @@ const livePaymentWorkerProvider = {
 };
 const liveReconcileWorkerProvider = {
   provide: LiveReconcileWorker,
-  useFactory: (payments: PaymentRepository, events: PaymentEvents, gateway: LagoGatewayClient): LiveReconcileWorker => new LiveReconcileWorker(payments, events, gateway),
+  useFactory: (payments: PaymentRepository, events: PaymentEvents, gateway: LagoGatewayClient): LiveReconcileWorker => new LiveReconcileWorker(payments, events, gateway, { delivery: deliveryStore }),
   inject: [PAYMENT_REPOSITORY, PaymentEvents, LAGO_GATEWAY_CLIENT],
 };
 // Live-payment workers are registered only when real payments are
@@ -425,7 +459,13 @@ const livePaymentProviders = realPaymentsEnabled()
   ? [livePaymentProcessorProvider, livePaymentWorkerProvider, liveReconcileWorkerProvider]
   : [];
 
+// A merchant instance never mounts the global feed, SSE or cookie issuer.
+// This also covers expired sessions, stale cookies and non-cookie credentials.
+const legacyControllers = process.env.CONFETTI_V2_OPERATIONS_ENABLED === 'true'
+  ? [] : [AccessController, PaymentsController];
+
 @Module({
-  controllers: [HealthController, AccessController, PaymentsController, AdminController, LagoWebhookController, GatewayWebhookController, PayController, ConfigController],
-  providers: [sharedAccessLimiterProvider, repositoryProvider, webhookInboxRepositoryProvider, shadowPaymentRepositoryProvider, migrationProvider, PaymentEvents, { provide: TRUSTED_PROXY_HOPS_TOKEN, useValue: trustedProxyHops }, { provide: ReadAccessGuard, useFactory: (accessAttemptLimiter: SharedAccessLimiter, trustedHops: number) => new ReadAccessGuard(accessAttemptLimiter, trustedHops), inject: [SHARED_ACCESS_LIMITER, TRUSTED_PROXY_HOPS_TOKEN] }, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }, { provide: WebhookInboxService, useFactory: (repo: WebhookInboxRepository) => new WebhookInboxService(repo), inject: [WEBHOOK_INBOX_REPOSITORY] }, { provide: ShadowPaymentsService, useFactory: (inbox: WebhookInboxRepository, shadows: ShadowPaymentRepository) => new ShadowPaymentsService(inbox, shadows), inject: [WEBHOOK_INBOX_REPOSITORY, SHADOW_PAYMENT_REPOSITORY] }, { provide: ShadowPromotionService, useFactory: (shadows: ShadowPaymentRepository, payments: PaymentRepository) => new ShadowPromotionService(shadows, payments), inject: [SHADOW_PAYMENT_REPOSITORY, PAYMENT_REPOSITORY] }, { provide: ShadowProcessingWorker, useFactory: (shadowPayments: ShadowPaymentsService) => new ShadowProcessingWorker(shadowPayments), inject: [ShadowPaymentsService] }, lagoGatewayProvider, realPaymentsServiceProvider, ...livePaymentProviders],
+  imports: [OperationsModule.register(pool)],
+  controllers: [FulfilmentController, HealthController, ...legacyControllers, AdminController, LagoWebhookController, GatewayWebhookController, PayController, ConfigController],
+  providers: [LegacyFeedGuard, fulfilmentProvider(pool), FulfilmentGuard, sharedAccessLimiterProvider, repositoryProvider, webhookInboxRepositoryProvider, shadowPaymentRepositoryProvider, migrationProvider, PaymentEvents, { provide: TRUSTED_PROXY_HOPS_TOKEN, useValue: trustedProxyHops }, { provide: ReadAccessGuard, useFactory: (accessAttemptLimiter: SharedAccessLimiter, trustedHops: number) => new ReadAccessGuard(accessAttemptLimiter, trustedHops), inject: [SHARED_ACCESS_LIMITER, TRUSTED_PROXY_HOPS_TOKEN] }, { provide: PaymentsService, useFactory: (repo: PaymentRepository, events: PaymentEvents) => new PaymentsService(repo, events), inject: [PAYMENT_REPOSITORY, PaymentEvents] }, { provide: WebhookInboxService, useFactory: (repo: WebhookInboxRepository) => new WebhookInboxService(repo), inject: [WEBHOOK_INBOX_REPOSITORY] }, { provide: ShadowPaymentsService, useFactory: (inbox: WebhookInboxRepository, shadows: ShadowPaymentRepository) => new ShadowPaymentsService(inbox, shadows), inject: [WEBHOOK_INBOX_REPOSITORY, SHADOW_PAYMENT_REPOSITORY] }, { provide: ShadowPromotionService, useFactory: (shadows: ShadowPaymentRepository, payments: PaymentRepository) => new ShadowPromotionService(shadows, payments), inject: [SHADOW_PAYMENT_REPOSITORY, PAYMENT_REPOSITORY] }, { provide: ShadowProcessingWorker, useFactory: (shadowPayments: ShadowPaymentsService) => new ShadowProcessingWorker(shadowPayments), inject: [ShadowPaymentsService] }, lagoGatewayProvider, realPaymentsServiceProvider, ...livePaymentProviders],
 }) export class AppModule {}

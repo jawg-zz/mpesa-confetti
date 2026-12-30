@@ -1,3 +1,5 @@
+import { checkSettlement } from './settlement';
+import { SettlementConflict } from './repository';
 import { BadGatewayException, BadRequestException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import { realPaymentsEnabled, type RuntimeEnv } from '../config/runtime';
 import type { AccessAttemptResult, SharedAccessLimiter } from '../auth/access-attempt-limiter';
@@ -325,7 +327,9 @@ export class RealPaymentsService {
     const local = typeof this.payments.findByProviderReference === 'function'
       ? await this.payments.findByProviderReference(checkoutRequestID)
       : null;
-    const method: PaymentMethod = local?.method ?? inferLagoInvoiceMethod(invoice) ?? 'mpesa';
+    const checked = checkSettlement(invoice, local, checkoutRequestID, invoice.total_amount_cents);
+    const method = local?.method ?? inferLagoInvoiceMethod(invoice) ?? ('method' in checked ? checked.method : null);
+    if (!method || invoiceIdOf(invoice) !== checkoutRequestID) throw new BadGatewayException({ error: 'unverified-invoice' });
     const localLabel = local?.payerLabel && !isRawMpesaPayerName(local.payerLabel) ? local.payerLabel : null;
     const payerLabel = localLabel ?? payerLabelFromInvoice(invoice);
     const invoiceAmount = validInvoiceAmountMinor(invoice.total_amount_cents);
@@ -345,21 +349,21 @@ export class RealPaymentsService {
     };
 
     if (status === 'succeeded' || status === 'paid') {
-      if (amountMinor !== null) {
+      if ('reason' in checked || invoiceAmount === null) throw new BadGatewayException({ error: 'unverified-invoice' });
+      try {
         const upserted = await this.payments.upsertLivePayment({
-          providerReference: checkoutRequestID,
-          method,
-          amountMinor,
-          status: 'succeeded',
-          payerLabel,
+          providerReference: checkoutRequestID, ...checked, source: 'poll', amountMinor: invoiceAmount, status: 'succeeded', payerLabel,
         });
         if (upserted.created || upserted.changed) this.publish(upserted.payment);
+      } catch (error) {
+        if (error instanceof SettlementConflict) throw new BadGatewayException({ error: 'unverified-invoice' });
+        throw error;
       }
       return { status: 'confirmed', ...base, customerMessage: 'Payment confirmed.' };
     }
 
     if (status === 'failed' || status === 'failure' || status === 'cancelled' || status === 'canceled') {
-      if (amountMinor !== null) {
+      if (local && invoiceAmount === local.amountMinor && invoice.currency === 'KES' && amountMinor !== null) {
         const upserted = await this.payments.upsertLivePayment({
           providerReference: checkoutRequestID,
           method,

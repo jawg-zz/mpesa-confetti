@@ -1,9 +1,11 @@
 import { Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { realPaymentsEnabled, type RuntimeEnv } from '../config/runtime';
 import type { PaymentEvents } from './events';
-import { inferLagoInvoiceMethod, payerLabelFromInvoice, type LagoGatewayClient, type LagoInvoice } from './lago-gateway.client';
+import { payerLabelFromInvoice, type LagoGatewayClient, type LagoInvoice } from './lago-gateway.client';
 import type { LivePaymentProcessor } from './live-payment.processor';
-import { normalizeLivePaymentCreatedAt, type PaymentRepository } from './repository';
+import { DeliveryStore } from './delivery-store';
+import { checkSettlement, invoiceReference, isSettledMpesaCredit, successful } from './settlement';
+import { SettlementConflict, normalizeLivePaymentCreatedAt, type PaymentRepository } from './repository';
 
 export const LIVE_POLL_ENV = 'CONFETTI_V2_LIVE_POLL_MS';
 export const LIVE_POLL_DEFAULT_MS = 2000;
@@ -16,6 +18,7 @@ export interface LiveWorkerOptions {
   memoryStorage?: boolean;
   pollMs?: number;
   reconcileMs?: number;
+  delivery?: DeliveryStore;
 }
 
 function envOf(options?: LiveWorkerOptions): RuntimeEnv {
@@ -110,10 +113,8 @@ export class LivePaymentWorker implements OnApplicationBootstrap, OnModuleDestro
   private async runTick(): Promise<void> {
     try {
       await this.processor.processPending(20);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const stack = error instanceof Error ? error.stack : undefined;
-      this.logger.error(`Live payment processing tick failed: ${message}${stack ? `\n${stack}` : ''}`, stack);
+    } catch {
+      this.logger.error('Live payment processing tick failed');
     }
   }
 }
@@ -127,21 +128,39 @@ export interface LiveReconcileResult {
   errors: number;
 }
 
-type GatewayListCapable = Pick<LagoGatewayClient, 'listInvoices'>;
+type GatewayListCapable = Pick<LagoGatewayClient, 'listInvoices'> & Partial<Pick<LagoGatewayClient, 'getInvoice'>> & {
+  listInvoicePage?(page: number): Promise<{ invoices: LagoInvoice[]; more: boolean; totalPages?: number; pageSize?: number }>;
+};
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+// At most 16 detail reads per tick: 12 forward plus two each for head and overlap.
+const DETAIL_LIMIT = 12;
+class DetailUnavailable extends Error {}
+type DetailBudget = { remaining: number; deferred: boolean; completed: Set<string> };
+
+function needsCreditDetail(invoice: LagoInvoice, reference: string) {
+  return invoice.lago_id === reference && invoice.invoice_type === 'credit' && invoice.status === 'finalized'
+    && invoice.payment_status === 'succeeded' && invoice.currency === 'KES'
+    && invoice.total_paid_amount_cents === invoice.total_amount_cents
+    && (invoice.fees == null || (Array.isArray(invoice.fees) && !invoice.fees.length));
 }
 
-function invoiceListFrom(value: unknown): LagoInvoice[] {
-  if (Array.isArray(value)) return value as LagoInvoice[];
-  if (isRecord(value) && Array.isArray(value.invoices)) return value.invoices as LagoInvoice[];
-  return [];
+function creditEvidence(invoice: LagoInvoice) {
+  return isSettledMpesaCredit({ webhook_type: 'invoice.payment_status_updated', invoice });
 }
 
-function invoiceStatus(invoice: LagoInvoice): string {
-  const raw = invoice.payment_status ?? invoice.status;
-  return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+function verifyCreditDetail(listed: LagoInvoice, detail: LagoInvoice, reference: string,
+  existing: Parameters<typeof checkSettlement>[1]): ReturnType<typeof checkSettlement> {
+  if (!detail || detail.lago_id !== reference) return { reason: 'invoice-conflict' };
+  const checked = checkSettlement(detail, existing, reference, listed.total_amount_cents);
+  if ('reason' in checked) return checked;
+  // Require independent C2B proof, then reject conflicting list evidence too.
+  const corroborated = { ...listed, fees: detail.fees, customer: {
+    billing_configuration: detail.customer?.billing_configuration, ...listed.customer,
+  } };
+  if (checked.method !== 'mpesa' || !creditEvidence(detail) || !creditEvidence(corroborated)) {
+    return { reason: 'method-conflict' };
+  }
+  return checked;
 }
 
 /** Provider invoice time: prefer created_at, fall back to paid_at; invalid/future/absurd values are ignored (undefined). */
@@ -149,27 +168,17 @@ function invoiceCreatedAt(invoice: LagoInvoice): string | undefined {
   return normalizeLivePaymentCreatedAt(invoice.created_at) ?? normalizeLivePaymentCreatedAt(invoice.paid_at);
 }
 
-function validAmountMinor(value: unknown): number | null {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 100 && value <= 100_000_000 ? value : null;
-}
-
-/**
- * Reconciles Lago invoices into live payments: every
- * CONFETTI_V2_LIVE_RECONCILE_MS (default 300000, minimum 30000) it
- * lists invoices and upserts missing succeeded invoices (KES only,
- * valid amount, providerReference = invoice lago_id, method inferred
- * or mpesa, legacy-format payer label) as live payments, publishing
- * SSE only for newly created/changed rows. Idempotent by
- * provider_reference, so re-running never duplicates. Starts only
- * when realPaymentsEnabled && !memoryStorage, unrefs its timer, and
- * stops on module destroy. Never runs in tests/smoke unless enabled.
- */
+/** At most four 100-row reads per tick: the head, one overlapping page and forward progress. */
 @Injectable()
 export class LiveReconcileWorker implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(LiveReconcileWorker.name);
   private readonly payments: PaymentRepository;
   private readonly events: PaymentEvents;
   private readonly gateway: GatewayListCapable;
+  private readonly delivery: DeliveryStore;
+  // Keep rejected details from monopolizing a dense page. Restarting only
+  // replays reads; the durable page never advances past deferred work.
+  private partialPage?: { page: number; completed: Set<string> };
   private readonly options?: LiveWorkerOptions;
   private timer: NodeJS.Timeout | null = null;
   private tickRunning = false;
@@ -179,6 +188,7 @@ export class LiveReconcileWorker implements OnApplicationBootstrap, OnModuleDest
     this.payments = payments;
     this.events = events;
     this.gateway = gateway;
+    this.delivery = options?.delivery ?? new DeliveryStore();
     this.options = options;
   }
 
@@ -216,66 +226,130 @@ export class LiveReconcileWorker implements OnApplicationBootstrap, OnModuleDest
   private async runTick(): Promise<void> {
     try {
       await this.reconcileNow();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const stack = error instanceof Error ? error.stack : undefined;
-      this.logger.error(`Live payment reconciliation tick failed: ${message}${stack ? `\n${stack}` : ''}`, stack);
+    } catch {
+      this.logger.error('Live payment reconciliation tick failed');
     }
   }
 
   async reconcileNow(): Promise<LiveReconcileResult> {
     const result: LiveReconcileResult = { listed: 0, created: 0, updated: 0, duplicates: 0, ignored: 0, errors: 0 };
-    const listed = invoiceListFrom(await this.gateway.listInvoices());
-    result.listed = listed.length;
-
-    for (const invoice of listed) {
-      try {
-        const providerReferenceRaw = invoice.lago_id ?? invoice.lagoId ?? invoice.id;
-        const providerReference = typeof providerReferenceRaw === 'string' && providerReferenceRaw.trim()
-          ? providerReferenceRaw.trim()
-          : typeof providerReferenceRaw === 'number' ? String(providerReferenceRaw) : null;
-        if (!providerReference) { result.ignored += 1; continue; }
-
-        const status = invoiceStatus(invoice);
-        if (status !== 'succeeded' && status !== 'paid') { result.ignored += 1; continue; }
-
-        const currencyRaw = invoice.currency ?? (invoice as Record<string, unknown>).amount_currency;
-        if (currencyRaw !== undefined && currencyRaw !== null && !(typeof currencyRaw === 'string' && currencyRaw.trim().toUpperCase() === 'KES')) {
-          result.ignored += 1;
-          continue;
+    const checkpoint = await this.delivery.checkpoint();
+    let forwardPage = checkpoint.page;
+    let pageSize: number | undefined;
+    let page = 1;
+    let more = true;
+    let fetching = false;
+    let remainingDetails = DETAIL_LIMIT;
+    let detailUnavailable = false;
+    try {
+      for (let remaining = 4; more && remaining > 0; remaining--) {
+        fetching = true;
+        const batch = this.gateway.listInvoicePage ? await this.gateway.listInvoicePage(page)
+          : { invoices: await this.gateway.listInvoices(), more: false };
+        // A different cap midway through a scan changes every page offset.
+        if (page === 1) pageSize = batch.pageSize;
+        else if (pageSize !== undefined && (batch.invoices.length > pageSize
+          || (batch.pageSize !== undefined && batch.pageSize !== pageSize))) throw new Error('inconsistent-invoice-page-size');
+        fetching = false;
+        result.listed += batch.invoices.length;
+        // Head and overlap are opportunistic on later slices. They cannot
+        // consume the budget reserved for the durable forward cursor.
+        // A shorter listing can invalidate both the saved page and its
+        // overlap. Restart in order rather than asking for a vanished page.
+        if (page === 1 && batch.totalPages !== undefined && forwardPage > batch.totalPages) {
+          forwardPage = 1;
+          this.partialPage = undefined;
         }
-
-        const amountMinor = validAmountMinor(invoice.total_amount_cents);
-        if (amountMinor === null) { result.ignored += 1; continue; }
-
-        const existing = typeof this.payments.findByProviderReference === 'function'
-          ? await this.payments.findByProviderReference(providerReference)
-          : null;
-        const method = existing?.method ?? inferLagoInvoiceMethod(invoice) ?? 'mpesa';
-        const payerLabel = existing?.payerLabel ?? payerLabelFromInvoice(invoice);
-        const createdAt = invoiceCreatedAt(invoice);
-        const upserted = await this.payments.upsertLivePayment({
-          providerReference,
-          method,
-          amountMinor,
-          status: 'succeeded',
-          payerLabel,
-          ...(createdAt !== undefined ? { createdAt } : {}),
-        });
-        if (upserted.created) {
-          result.created += 1;
-          this.publish(upserted.payment);
-        } else if (upserted.changed) {
-          result.updated += 1;
-          this.publish(upserted.payment);
-        } else {
-          result.duplicates += 1;
+        const replay = page < forwardPage;
+        const budget: DetailBudget = {
+          remaining: replay ? 2 : remainingDetails, deferred: false,
+          completed: !replay && this.partialPage?.page === page ? this.partialPage.completed : new Set(),
+        };
+        if (budget.completed.size) {
+          const present = new Set(batch.invoices.map(invoiceReference));
+          for (const ref of budget.completed) if (!present.has(ref)) budget.completed.delete(ref);
         }
-      } catch {
-        result.errors += 1;
+        for (const invoice of batch.invoices) {
+          try {
+            await this.processInvoice(invoice, result, budget);
+          } catch (error) {
+            if (error instanceof DetailUnavailable) detailUnavailable = true;
+            result.errors++;
+          }
+        }
+        if (!replay) {
+          remainingDetails = budget.remaining;
+          if (budget.deferred || result.errors) {
+            this.partialPage = { page, completed: budget.completed };
+            break;
+          }
+          this.partialPage = undefined;
+        }
+        more = batch.more;
+        page = page === 1 ? Math.max(2, forwardPage - 1) : page + 1;
+        if (result.errors) break;
+      }
+    } catch (error) {
+      await this.delivery.finish(checkpoint, checkpoint.page, fetching ? 'gateway-error' : 'processing-error');
+      throw error;
+    }
+    const outcome = detailUnavailable ? 'gateway-error' : result.errors ? 'processing-error' : more ? 'progress' : 'complete';
+    await this.delivery.finish(checkpoint, more ? page : 1, outcome);
+    return result;
+  }
+
+  private async processInvoice(invoice: LagoInvoice, result: LiveReconcileResult, budget: DetailBudget) {
+    if (!successful(invoice.payment_status ?? invoice.status)) { result.ignored++; return; }
+    const reference = invoiceReference(invoice);
+    const existing = reference ? await this.payments.findByProviderReference(reference) : null;
+    const amount = invoice.total_amount_cents;
+    let checked = checkSettlement(invoice, existing, reference, amount);
+    if ('reason' in checked && checked.reason === 'missing-method' && !existing?.method) {
+      // Never infer or backfill a historical success. Amount, currency and
+      // settlement conflicts have already been checked and remain actionable.
+      if (existing?.status === 'succeeded' && existing.currency === 'KES') {
+        result.duplicates++;
+        return;
+      }
+      if (this.gateway.getInvoice && needsCreditDetail(invoice, reference)) {
+        if (budget.completed.has(reference)) { result.ignored++; return; }
+        if (!budget.remaining) { budget.deferred = true; return; }
+        budget.remaining--;
+        let detail: LagoInvoice;
+        try { detail = await this.gateway.getInvoice(reference); }
+        catch { throw new DetailUnavailable(); }
+        checked = verifyCreditDetail(invoice, detail, reference, existing);
+        if ('reason' in checked) {
+          await this.delivery.exception(reference, checked.reason);
+          budget.completed.add(reference);
+          result.ignored++;
+          return;
+        }
+        invoice = detail;
       }
     }
-    return result;
+    if ('reason' in checked) {
+      await this.delivery.exception(reference, checked.reason);
+      result.ignored++;
+      return;
+    }
+    try {
+      const createdAt = invoiceCreatedAt(invoice);
+      const saved = await this.payments.upsertLivePayment({
+        providerReference: reference, ...checked, source: 'reconciliation',
+        amountMinor: invoice.total_amount_cents as number, status: 'succeeded',
+        payerLabel: existing?.payerLabel ?? payerLabelFromInvoice(invoice), createdAt,
+      });
+      if (saved.created) result.created++;
+      else if (saved.changed) result.updated++;
+      else result.duplicates++;
+      if (saved.created || saved.changed) this.publish(saved.payment);
+      await this.delivery.exception(reference, null);
+    } catch (error) {
+      if (!(error instanceof SettlementConflict)) throw error;
+      await this.delivery.exception(reference, 'settlement-conflict');
+      result.ignored++;
+    }
   }
 
   /** Alias for reconcileNow(). */

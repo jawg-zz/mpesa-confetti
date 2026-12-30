@@ -84,6 +84,13 @@ export function validateRuntimeConfig(env: RuntimeEnv | null | undefined = proce
   // Existing validators (read token shape/reuse, trusted-proxy hops).
   validateReadTokenConfig(source.CONFETTI_V2_READ_TOKEN, source.CONFETTI_V2_ADMIN_TOKEN);
   validateTrustedProxyConfig(source);
+  if (source.CONFETTI_V2_OPERATIONS_ENABLED === 'true' && !source.CONFETTI_V2_READ_TOKEN?.trim()) {
+    throw fail('CONFETTI_V2_READ_TOKEN', 'is required to protect the legacy feed when operations is enabled.');
+  }
+  if (source.CONFETTI_V2_FULFILMENT_ENABLED === 'true' && (source.NODE_ENV !== 'production'
+    || source.CONFETTI_V2_OPERATIONS_ENABLED !== 'true' || !realPaymentsEnabled(source))) {
+    throw fail('CONFETTI_V2_FULFILMENT_ENABLED', 'requires production, protected operations and live payments.');
+  }
 
   if (valueOf(source, 'NODE_ENV') !== 'production') return;
 

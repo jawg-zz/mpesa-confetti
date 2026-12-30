@@ -1,9 +1,10 @@
+import { checkSettlement, isSettledMpesaCredit } from './settlement';
 import { Injectable } from '@nestjs/common';
 import { MAX_PROCESSING_ATTEMPTS, type WebhookInboxRepository } from '../webhooks/repository';
 import type { PaymentEvents } from './events';
 import { mapLagoEvent } from './shadow-mapper';
 import { isRawMpesaPayerName, maskEmail, maskPhone, normalizeEmail, normalizeMpesaPhone } from './lago-gateway.client';
-import { normalizeLivePaymentCreatedAt, type PaymentRepository } from './repository';
+import { SettlementConflict, normalizeLivePaymentCreatedAt, type PaymentRepository } from './repository';
 
 export interface LivePaymentProcessResult {
   claimed: number;
@@ -23,31 +24,6 @@ function errorMessage(error: unknown): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-// A customer default is not transaction evidence. Use it only for the
-// verified, fully settled C2B credit invoice without a separate transaction.
-function isSettledMpesaCredit(payload: unknown): boolean {
-  if (!isRecord(payload) || payload.webhook_type !== 'invoice.payment_status_updated' || !isRecord(payload.invoice)) return false;
-  const { invoice } = payload;
-  if (typeof invoice.lago_id !== 'string' || !invoice.lago_id.trim()
-    || invoice.invoice_type !== 'credit' || invoice.currency !== 'KES'
-    || invoice.status !== 'finalized' || invoice.payment_status !== 'succeeded'
-    || invoice.total_paid_amount_cents !== invoice.total_amount_cents) return false;
-
-  const fee = Array.isArray(invoice.fees) ? invoice.fees[0] : null;
-  if (!isRecord(fee) || !isRecord(fee.item) || fee.item.code !== 'credit') return false;
-  const billing = isRecord(invoice.customer) ? invoice.customer.billing_configuration : null;
-  if (!isRecord(billing) || billing.payment_provider !== 'mpesa' || billing.payment_provider_code !== 'mpesa') return false;
-
-  for (const source of [payload, invoice]) {
-    if (source.payment != null || (source.payments != null && (!Array.isArray(source.payments) || source.payments.length))) return false;
-    for (const key of ['method', 'payment_method', 'payment_method_type', 'payment_type', 'provider', 'provider_type',
-      'provider_code', 'provider_name', 'payment_provider', 'payment_provider_type', 'payment_provider_code', 'payment_provider_name']) {
-      if (source[key] != null && source[key] !== 'mpesa') return false;
-    }
-  }
-  return true;
 }
 
 /** Provider invoice time from a verified event payload; first valid source wins, invalid/future/absurd values are ignored. */
@@ -119,41 +95,53 @@ export class LivePaymentProcessor {
     counts.claimed = claimedRows.length;
 
     for (const row of claimedRows) {
+      const ignore = async (reason: string) => {
+        if (reason !== 'payment-not-succeeded' && await this.payments.quarantineWebhookConflict?.(row.id)) return;
+        await this.inbox.markProcessed(row.id, `ignored:${reason}`, reason);
+      };
       try {
         const mapping = mapLagoEvent(row.payload);
         if (mapping.kind === 'ignored') {
-          await this.inbox.markProcessed(row.id, `ignored:${mapping.reason}`, mapping.reason);
+          await ignore(mapping.reason);
           counts.ignored += 1;
           continue;
         }
         const candidate = mapping.candidate;
         if (candidate.status !== 'succeeded') {
-          await this.inbox.markProcessed(row.id, 'ignored:payment-not-succeeded', 'payment-not-succeeded');
+          await ignore('payment-not-succeeded');
           counts.ignored += 1;
           continue;
         }
-        let resolvedMethod = candidate.method;
+        const existing = await this.payments.findByProviderReference(candidate.providerReference);
+        const payload = isRecord(row.payload) ? row.payload : {};
+        const payment = isRecord(payload.payment) ? payload.payment : undefined;
+        const invoice = isRecord(payload.invoice) ? payload.invoice : payment && isRecord(payment.payable) ? payment.payable : undefined;
+        let resolvedMethod = candidate.method ?? (existing?.status === 'pending' && invoice?.invoice_type !== 'credit' ? existing.method : null);
         if (!resolvedMethod && isSettledMpesaCredit(row.payload)) {
-          const existing = await this.payments.findByProviderReference(candidate.providerReference);
           if (!existing || existing.method === 'mpesa') resolvedMethod = 'mpesa';
         }
         if (!resolvedMethod) {
-          await this.inbox.markProcessed(row.id, 'ignored:missing-method', 'missing-method');
+          await ignore('missing-method');
           counts.ignored += 1;
           continue;
         }
         if (!Number.isSafeInteger(candidate.amountMinor) || candidate.amountMinor < 100 || candidate.amountMinor > 100_000_000) {
-          await this.inbox.markProcessed(row.id, 'ignored:invalid-amount', 'invalid-amount');
+          await ignore('invalid-amount');
           counts.ignored += 1;
           continue;
         }
-        const method = resolvedMethod === 'card' ? 'card' : 'mpesa';
+        const checked = checkSettlement(invoice, existing, candidate.providerReference, candidate.amountMinor, payment, resolvedMethod);
+        if ('reason' in checked) {
+          await ignore(checked.reason);
+          counts.ignored += 1;
+          continue;
+        }
         const candidateLabel = candidate.payerLabel && !isRawMpesaPayerName(candidate.payerLabel) ? candidate.payerLabel : null;
         const payerLabel = candidateLabel ?? payerLabelFromPayload(row.payload);
         const createdAt = createdAtFromPayload(row.payload);
         const upserted = await this.payments.upsertLivePayment({
           providerReference: candidate.providerReference,
-          method,
+          ...checked, source: 'webhook', inboxId: row.id,
           amountMinor: candidate.amountMinor,
           status: 'succeeded',
           payerLabel,
@@ -168,6 +156,13 @@ export class LivePaymentProcessor {
           counts.duplicates += 1;
         }
       } catch (error) {
+        if (error instanceof SettlementConflict) {
+          try {
+            await ignore('settlement-conflict');
+            counts.ignored += 1;
+            continue;
+          } catch { /* release the lease through the normal retry path */ }
+        }
         counts.errors += 1;
         try {
           await this.recordProcessingFailure(row.id, (row as { attempts?: unknown }).attempts, errorMessage(error));

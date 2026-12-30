@@ -1,5 +1,6 @@
 .heading .counterLink{color:inherit;font-weight:bold;margin-right:auto}
 .counter{
+  position:relative;isolation:isolate;overflow-wrap:anywhere;
   --gold:#ffda8c;--line:#e1ffed26;
   min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;
   padding:0 4vw 4vh;background:radial-gradient(ellipse at 33% 38%,#125449,transparent 56%),#042621;
@@ -14,14 +15,15 @@
 .counter button{min-height:44px;background:#ffffff09;border:1px solid #ffffff47;color:inherit;font-size:14px;border-radius:30px}
 .counter button:enabled:hover{background:#ffffff20;border-color:var(--gold)}
 .counter :focus-visible{outline-color:var(--gold)}
-.ctBody{display:grid;grid-template-columns:minmax(0,1fr) max(320px,29%);flex:1;padding-top:4vh;gap:2vw}
-.ctStage{container-type:inline-size;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:3vh}
-.orbit{width:min(41cqw,39vh);color:var(--gold);filter:drop-shadow(0 0 18px #ffce6126)}
+.ctBody{display:grid;grid-template-columns:minmax(0,1fr) max(320px,29%);flex:1;padding-top:1vh;gap:2vw}
+.ctStage{container-type:inline-size;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:2vh}
+.ctSeal{position:relative;width:min(41cqw,34vh)}
+.orbit{display:block;width:100%;color:var(--gold);filter:drop-shadow(0 0 18px #ffce6126)}
 .orbitCore{transform:scale(.28)}
 .ctStage:has(.orbitTick) .orbitCore{transform:scale(1)}
 .orbitSpin ellipse{transform:scaleY(.56)}
 .ctStage:has(.orbitTick) .orbitSpin ellipse{transform:scaleY(1)}
-.ctMessage{color:#c2dcd1;font-size:1.17em;min-height:9em}
+.ctMessage{color:#c2dcd1;font-size:1.17em;max-width:100%}
 .ctMessage b{color:var(--gold);text-transform:uppercase;letter-spacing:.18em;font-size:.85em}
 .ctMessage h1{font-size:min(8.9cqw,9vh);color:#fff9e9;line-height:1.1;margin:2vh 0}
 .ctMessage small{font-size:.42em;color:var(--gold);letter-spacing:0}
@@ -30,8 +32,16 @@
 .ctStage button{padding-inline:22px}
 .counter aside{align-self:center;background:#011b1873;border:1px solid var(--line);border-radius:24px;padding:clamp(18px,2vw,40px)}
 .counter h2{font-size:1.55em}
-.ctConnection{color:#88e1bc;font-size:.9em;margin:1em 0 1.6em}
-.ctConnection:has(button){color:#ffbd98;flex-wrap:wrap}
+.ctHealth{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:.55em 1.3em;padding:1em 0;color:#c2dcd1;font-size:.92em}
+.ctConnection{flex-wrap:wrap;justify-content:center;gap:.4em 1em;color:#ffce9b}
+.ctConnection[data-healthy=true]{color:#88e1bc}
+.ctConnection span:first-child::before{content:"";display:inline-block;width:.55em;height:.55em;background:currentColor;border-radius:50%;margin-right:.55em}
+.ctConnection time{font:inherit;color:inherit}
+.ctLogo{max-width:min(100%,22ch);line-height:1.1}
+.ctLogo span,.ctPending{color:var(--gold)}
+.ctBar nav{flex-wrap:wrap;justify-content:center}
+.ctPromo{max-width:min(95%,42ch);padding:.72em 1.2em;border-block:1px solid var(--line);line-height:1.4;color:#ffe2a9}
+.counter aside h2{margin-bottom:.65em}
 .ctRow{padding:clamp(15px,2.7vh,34px) 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .ctRow strong{font-size:1.35em;letter-spacing:-.035em}
 .ctRow div{margin-top:.6em;gap:.45em;color:#c2dcd1;font-size:.9em}
@@ -48,23 +58,62 @@
 @media(max-width:920px){
   .ctBar{gap:12px}
   .ctBody{grid-template-columns:100%;gap:32px}
-  .orbit{width:min(55cqw,31vh)}
-  .ctMessage{min-height:0}
+  .ctSeal{width:min(55cqw,31vh)}
+  .ctStage{padding-block:1em}
 }
 @media(max-width:650px){
+  .ctBar{position:relative;justify-content:center}
   .ctBar strong{order:1;width:100%}
   .ctBar nav{gap:.5em}
 }
 @media(max-width:470px){
-  .ctBar{justify-content:space-between;gap:8px;padding-block:10px}
+  .ctBar{gap:8px;padding-block:10px}
   .ctLogo{font-size:1.4em}
   .ctBar nav{gap:.4em}
   .ctBar nav a{font-size:13px}
   .ctBar nav button{font-size:12px;padding-inline:10px}
-  .ctBar strong{font-size:clamp(10px,3.45vw,12px);line-height:1.35;white-space:nowrap;padding:.5em 6px}
+  .ctBar strong{font-size:clamp(10px,3.45vw,12px);line-height:1.35;padding:.5em 6px}
 }
 @media(max-width:650px){
   .heading:has(.counterLink){flex-wrap:wrap;gap:10px}
   .heading .counterLink{order:1;width:100%}
 }
 @media(prefers-reduced-motion:no-preference){.ctMessage>div{animation:ctReveal .35s ease-out}@keyframes ctReveal{from{opacity:.4;transform:translateY(6px)}}}
+@media(max-height:560px){.ctBar{position:relative}}
+.ctSettings{width:min(92vw,460px);max-height:90dvh;padding:clamp(16px,4vw,30px);border:1px solid #74978b;border-radius:22px;background:#07352e;color:#fff9e9}
+.ctSettings::backdrop{background:#001511bf}
+.ctSettings form,.ctSettings label{display:grid;gap:12px}
+.ctSettings label{gap:6px;min-width:0;padding:0;background:none;border:0;height:auto;color:#d2e7de;font-size:15px}
+.ctSettings select,.ctSettings input{width:100%;min-width:0;min-height:44px;color:#123a32;background:#fff9e9;border:0;border-radius:9px;padding:0 10px;font-size:16px}
+.ctSettings label:focus-within{outline:2px solid var(--gold);outline-offset:4px;border-radius:6px}
+.ctSettings label.ctVoice,.ctSettings form>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ctSettings label.ctVoice{cursor:pointer;min-height:44px;flex-wrap:nowrap}
+.ctSettings input[type=checkbox]{width:21px;min-height:21px;flex:none;accent-color:#ffc760}
+.ctSettings p{margin:0;line-height:1.45;font-size:14px;color:#c2dcd1}
+.ctSettings form>div button:first-child{margin-right:auto}
+.ctSettings button[type=submit]{background:var(--gold);color:#042621}
+.ctSettings button[type=submit]:enabled:hover{background:#fff1ce}
+
+/* Both light bands stay behind the receipt. No moving layers unless enabled. */
+.ctPulse,.ctBurst{display:none;pointer-events:none}
+@media(prefers-reduced-motion:no-preference){
+  .counter[data-motion=still] *{animation:none;transition:none}
+  .counter[data-motion=gentle] .orbitSpin{animation:none}
+  .counter:not([data-motion=still])[data-effect=pulse] .ctPulse{display:block;position:absolute;inset:0;overflow:hidden;z-index:-1}
+  .ctPulse::before,.ctPulse::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 30%,#ffda8c33,transparent 70%);animation:ctSweep 1.6s ease-in-out both}
+  .ctPulse::after{background:radial-gradient(ellipse at center,#ffdb7b42,transparent 65%);animation:ctGlow 1.4s .25s both}
+  [data-motion=gentle] .ctPulse::before{display:none}
+  [data-motion=lively] .ctBurst,[data-motion=gentle][data-effect=sparkle] .ctBurst{display:block;position:absolute;inset:0;color:var(--gold)}
+  .ctBurst span{position:absolute;inset:0}
+  .ctBurst i{display:block;position:absolute;top:2%;left:50%;font:normal clamp(15px,3cqw,34px) Arial;animation:ctScatter 1.35s ease-out both}
+  .ctBurst span:nth-child(even) i{animation-delay:.18s;color:#a3f5d2}
+  [data-motion=gentle] .ctBurst i{animation-name:ctGlow}
+  [data-motion=lively] .ctSeal:has(.orbitTick) .orbitCore{animation:ctSealIn .62s cubic-bezier(.2,.85,.34,1.28)}
+  @keyframes ctSealIn{from{transform:scale(.28)}}
+  @keyframes ctSweep{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+  @keyframes ctGlow{0%,100%{opacity:0}50%{opacity:1}}
+  @keyframes ctScatter{0%{opacity:0;transform:translate(-50%,150%) scale(.3)}30%{opacity:1}100%{opacity:0;transform:translate(-50%,-185%) rotate(75deg)}}
+}
+.ctTimes{font-size:.9em;color:#c2dcd1}
+.ctRow time{text-align:right}
+.ctRow svg{flex:none}

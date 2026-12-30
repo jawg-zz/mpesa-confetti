@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { ScreenControls, useAnnouncement, useScreenSettings, type ScreenPolicy } from './counterSettings';
+import { usePaymentStream } from './paymentStream';
 import type { PaymentSummary } from '@confetti/contracts';
 
 const methods = { mpesa: 'M-PESA', card: 'Card' };
@@ -38,7 +40,7 @@ export function usePayConfig() {
   return config;
 }
 
-function usePayments(onSuccess?: (batch: PaymentSummary[]) => void, realPayments = false) {
+function usePayments(onSuccess?: (batch: PaymentSummary[]) => void, realPayments = false, onDenied?: () => void) {
   const [rows, setRows] = useState<PaymentSummary[]>([]);
   const [updated, setUpdated] = useState<Date>();
   const [error, setError] = useState(false);
@@ -47,46 +49,73 @@ function usePayments(onSuccess?: (batch: PaymentSummary[]) => void, realPayments
   const [notice, setNotice] = useState<{ text: string }>();
   const refresh = useRef(() => {});
 
+  const snapshot = useRef((_json: string) => {});
+  const stream = usePaymentStream(refresh, locked, realPayments, onDenied ? snapshot : undefined);
+
   useEffect(() => {
     let active: AbortController | undefined;
     let disposed = false;
     let queued = false;
     const seen = new Set<string>();
     let initialized = false;
-    let source: EventSource | undefined;
+
+    let sequence = 0;
+    function commit(data: PaymentSummary[]) {
+      if (onDenied) {
+        // Registered displays receive a redacted success-only snapshot. Never
+        // render a staff response if a different session took over the cookie.
+        if (!Array.isArray(data) || data.some(p => p.status !== 'succeeded' || 'business' in p || 'payerLabel' in p || 'providerReference' in p || 'providerTransaction' in p)) {
+          if (!disposed) onDenied();
+          return;
+        }
+        data = data.map(({ id, status, amountMinor, currency, method, createdAt }) => ({
+          id, status, amountMinor, currency, method, createdAt, isSimulated: false, payerLabel: null,
+        }));
+      }
+      const simulated = data.filter(p => realPayments ? p.isSimulated === false : p.isSimulated === true);
+      const batch: PaymentSummary[] = [];
+      for (const p of simulated) {
+        if (p.status === 'succeeded' && !seen.has(p.id)) {
+          seen.add(p.id);
+          batch.push(p);
+        }
+      }
+      const count = batch.length;
+      if (initialized && count && onSuccess) onSuccess(batch.reverse());
+      if (initialized && count && !onSuccess) setNotice({ text: `${count} new ${realPayments ? 'live' : 'simulated'} payment${count === 1 ? '' : 's'} succeeded.` });
+      initialized = true;
+      setRows(simulated);
+      setUpdated(new Date());
+      setError(false);
+      setLocked(false);
+    }
+    snapshot.current = json => {
+      if (disposed || !onDenied) return;
+      try {
+        commit(JSON.parse(json));
+        sequence++;
+      } catch { void load(); }
+    };
     async function load() {
       if (document.hidden || disposed) return;
       if (active) { queued = true; return; }
+      const started = sequence;
       const request = active = new AbortController();
       const timeout = window.setTimeout(() => request.abort(), 9000);
       setBusy(true);
       try {
-        const response = await fetch('/api/payments', { signal: request.signal, cache: 'no-store' });
-        if (response.status === 401) {
-          if (!disposed) { setLocked(true); setError(false); source?.close(); }
+        const response = await fetch(onDenied ? '/api/operations/payments' : '/api/payments', { signal: request.signal, cache: 'no-store' });
+        if (response.status === 401 || (onDenied && [403, 404].includes(response.status))) {
+          if (!disposed) onDenied?.();
+          if (!disposed) { setLocked(true); setError(false); setRows([]); setUpdated(undefined); }
           return;
         }
         if (!response.ok) throw new Error();
-        const data: PaymentSummary[] = await response.json();
-        const simulated = data.filter(p => realPayments ? p.isSimulated === false : p.isSimulated === true);
-        if (request.signal.aborted) throw new Error();
-        const batch: PaymentSummary[] = [];
-        for (const p of simulated) {
-          if (p.status === 'succeeded' && !seen.has(p.id)) {
-            seen.add(p.id);
-            batch.push(p);
-          }
-        }
-        const count = batch.length;
-        if (initialized && count && onSuccess) onSuccess(batch.reverse());
-        if (initialized && count && !onSuccess) setNotice({ text: `${count} new ${realPayments ? 'live' : 'simulated'} payment${count === 1 ? '' : 's'} succeeded.` });
-        initialized = true;
-        setRows(simulated);
-        setUpdated(new Date());
-        setError(false);
-        setLocked(false);
+        const data = await response.json();
+        if (disposed || request.signal.aborted) throw new Error();
+        if (sequence === started) commit(data);
       } catch {
-        if (!disposed) setError(true);
+        if (!disposed && sequence === started) setError(true);
       } finally {
         clearTimeout(timeout);
         active = undefined;
@@ -99,31 +128,20 @@ function usePayments(onSuccess?: (batch: PaymentSummary[]) => void, realPayments
     refresh.current = load;
     void load();
     const timer = setInterval(load, 5000);
-    source = typeof EventSource === 'undefined' ? undefined : new EventSource('/api/payments/events');
-    const onUpdate = () => { void load(); };
-    // EventSource fires 'open' on the initial connection and on every
-    // automatic reconnect; resync through load() so events missed while
-    // disconnected are recovered from GET /api/payments. load() queues a
-    // follow-up fetch if one is already in flight.
-    source?.addEventListener('open', onUpdate);
-    source?.addEventListener('payment', onUpdate);
     document.addEventListener('visibilitychange', load);
     return () => {
       disposed = true;
       active?.abort();
       clearInterval(timer);
-      source?.removeEventListener('open', onUpdate);
-      source?.removeEventListener('payment', onUpdate);
-      source?.close();
       document.removeEventListener('visibilitychange', load);
     };
-  }, [onSuccess, realPayments]);
+  }, [onSuccess, realPayments, onDenied]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(undefined), 4000);
     return () => clearTimeout(timer);
   }, [notice]);
-  return { rows, updated, error, locked, busy, notice, refresh };
+  return { rows, updated, error, locked, busy, notice, refresh, stream };
 }
 
 export function AccessGate() {
@@ -158,6 +176,7 @@ export function AccessGate() {
     <form className="accessGate" onSubmit={submit}>
       <h1>Access required</h1>
       <p>Enter the access code to view payments.</p>
+      <a href="/operations">Staff or registered display? Sign in to Operations</a>
       <label>Access code
         <input type="password" aria-label="Access code" autoComplete="current-password" value={token} onChange={e => setToken(e.target.value)} />
       </label>
@@ -209,7 +228,7 @@ export function Dashboard({ realPayments = false }: { realPayments?: boolean } =
     </svg>confetti</div>{realPayments
       ? <div className="sandbox liveMode"><b>Live</b> Real payments</div>
       : <div className="sandbox"><b>Sandbox</b> Simulated only · No real money</div>}</header>
-    <div className="heading"><h1>Payments</h1><a className="counterLink" href="/pay">New payment</a><a className="counterLink" href="/screen">Counter screen</a><div className="sync">
+    <div className="heading"><h1>Payments</h1><a className="counterLink" href="/operations">Operations</a><a className="counterLink" href="/pay">New payment</a><a className="counterLink" href="/screen">Counter screen</a><div className="sync">
       {updated && <small>{error ? 'Last synced' : 'Updated'} {time.format(updated)} EAT</small>}
       <button disabled={busy} onClick={() => refresh.current()}><Icon name="refresh"/>Refresh</button>
     </div></div>
@@ -296,64 +315,116 @@ function useFullscreen() {
 const sample = { amountMinor: 125000, method: 'mpesa', id: 'SAMPLE', payerLabel: null } as const;
 const amount = (p: Pick<PaymentSummary, 'amountMinor'>) => money.format(p.amountMinor / 100);
 
-export function Counter({ realPayments = false }: { realPayments?: boolean } = {}) {
+const defaultScreen: ScreenPolicy = { screenId: 'default', locked: false };
+interface RegisteredDisplay { denied: () => void; signOut: () => void }
+export function Counter({ realPayments = false, policy = defaultScreen, display }: { realPayments?: boolean; policy?: ScreenPolicy; display?: RegisteredDisplay } = {}) {
+  // Never carry receipts or local overrides across identity or permission changes.
+  return <CounterScreen key={JSON.stringify([realPayments, policy])} realPayments={realPayments} policy={policy} display={display}/>;
+}
+
+function CounterScreen({ realPayments, policy, display }: { realPayments: boolean; policy: ScreenPolicy; display?: RegisteredDisplay }) {
   const [queue, enqueue] = useState<PaymentSummary[]>([]);
   const [preview, previewing] = useState(false);
+  const [visible, setVisible] = useState(!document.hidden);
+  const [editing, setEditing] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  const controls = useScreenSettings(policy);
+  const { settings, voice } = controls;
+  const staff = settings.privacy === 'staff';
+  const privateMode = settings.privacy === 'private';
   const receive = useRef((batch: PaymentSummary[]) => {
     previewing(false);
     enqueue(q => [...q, ...batch]);
   }).current;
-  const { rows, updated, error, locked, busy, refresh } = usePayments(receive, realPayments);
-  const current = preview && !realPayments ? sample : queue[0];
+  const { rows, updated, error, locked, busy, refresh, stream } = usePayments(receive, realPayments, display?.denied);
+  // A replacement scoped snapshot may remove a reassigned payment. Suppress it
+  // immediately, including in the announcement, and discard it from the queue.
+  const inScope = useMemo(() => display ? new Set(rows.map(p => p.id)) : null, [rows, display?.denied]);
   useEffect(() => {
-    if (!current) return;
+    if (inScope) enqueue(q => q.every(p => inScope.has(p.id)) ? q : q.filter(p => inScope.has(p.id)));
+  }, [inScope]);
+  const head = !inScope || inScope.has(queue[0]?.id) ? queue[0] : undefined;
+  const current = preview && !realPayments ? sample : head;
+  const stale = !!updated && now - updated.getTime() >= 15000;
+  const presenting = visible && !editing && !locked;
+  const speech = useAnnouncement(presenting ? head?.id : undefined, voice, realPayments);
+  useEffect(() => {
+    function tick() { setNow(Date.now()); setVisible(!document.hidden); }
+    const timer = window.setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', tick);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
+  }, []);
+  useEffect(() => {
+    if (!locked) return;
+    setEditing(false);
+    enqueue([]);
+    previewing(false);
+  }, [locked]);
+  useEffect(() => {
+    if (!current || !presenting) return;
     const timer = setTimeout(() => {
+      if (document.hidden) return;
       if (current === sample) previewing(false);
-      else enqueue(q => q.slice(1));
+      else enqueue(q => q[0] === current ? q.slice(1) : q);
     }, 7000);
     return () => clearTimeout(timer);
-  }, [current]);
-  const recent = rows.filter(p => p.status === 'succeeded')
-    .sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0,4);
+  }, [current, presenting]);
+  // Scoped snapshots are ordered by effective time, which displays cannot see.
+  const recent = useMemo(() => inScope ? rows.slice(0,4) : rows.filter(p => p.status === 'succeeded')
+    .sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0,4), [rows, inScope]);
   const fullscreen = useFullscreen();
-  if (locked) return <AccessGate/>;
-  return <div className="counter">
+  if (locked) return display ? null : <AccessGate/>;
+  return <div className="counter" data-motion={settings.intensity} data-effect={settings.style}>
+    {current && <div key={current.id} className="ctPulse" aria-hidden="true"/>}
     <div className="ctBar">
-      <div className="ctLogo">✳ confetti</div>
+      <div className="ctLogo"><span aria-hidden="true">✳ </span><bdi>{settings.brand}</bdi></div>
       <strong>{realPayments ? 'Live payments' : 'Sandbox · Simulated only · No real money'}</strong>
-      <nav><a href="/">Dashboard</a>{fullscreen}</nav>
+      <nav>{!policy.locked && <><a href="/">Dashboard</a><ScreenControls {...controls} available={speech.available} onOpenChange={setEditing}/></>}{fullscreen}{display && <button onClick={display.signOut}>Sign out</button>}</nav>
+    </div>
+    <div className="ctHealth">
+      <div role="status" className="ctConnection" data-healthy={stream === 'Online' && !error && updated && !stale}>
+        <span>Stream · {stream}</span>
+        <span>{stale ? 'Stale data' : error ? 'Sync failed' : updated ? stream === 'Online' ? 'Synced' : 'Polling' : 'Loading payments…'}
+          {updated && <> · Last sync <time dateTime={updated.toISOString()}>{stale && `${date.format(updated)} · `}{time.format(updated)} EAT</time></>}</span>
+      </div>
+      {(error || stale) && <button disabled={busy} onClick={() => refresh.current()}>Retry</button>}
+      <span>{staff ? 'Staff · payer visible' : privateMode ? 'Private' : 'Shared'}{voice && (speech.available && !speech.failed ? ' · Voice on' : ' · Voice unavailable')}</span>
+      {controls.temporary && <span role="status">Settings not saved on device</span>}
     </div>
     <div className="ctBody">
       <div className="ctStage">
-        <Orbit paid={!!current}/>
+        <div className="ctSeal" key={current?.id}>
+          <Orbit paid={!!current}/>
+          {current && <div className="ctBurst" aria-hidden="true">{Array.from({ length: 16 }, (_, i) =>
+            <span key={i} style={{ transform: `rotate(${i * 22.5}deg)` }}><i>{settings.style === 'sparkle' ? '✦' : '•'}</i></span>)}</div>}
+        </div>
         <div aria-live="polite" aria-atomic="true" className="ctMessage">
           <div key={current?.id}>
           {current ? <>
-            <b>{preview && !realPayments ? 'Preview sample' : 'Payment successful'}</b>
-            <h1 style={{fontSize:`min(15cqw, ${150/amount(current).length}cqw, 15vh)`}}><small>KES</small> {amount(current)}</h1>
-            <div>{methods[current.method]} · Ref {current.id.slice(-6)}</div>
-            {current.payerLabel && <div className="ctPayer">From {current.payerLabel}</div>}
+            <b>{preview && !realPayments ? 'Preview sample' : realPayments ? 'Payment successful' : 'Simulated success'}</b>
+            {privateMode ? <h1>Thank you!</h1> : <h1 style={{fontSize:`min(15cqw, ${150/amount(current).length}cqw, 15vh)`}}><small>KES</small> {amount(current)}</h1>}
+            <div>{methods[current.method]}{staff && <> · Ref {current.id.slice(-6)}</>}
+              {'createdAt' in current && <> · Created {time.format(new Date(current.createdAt))} EAT</>}</div>
+            {staff && current.payerLabel && <div className="ctPayer">From <bdi>{current.payerLabel}</bdi></div>}
           </> : <>
             <b>Counter screen</b>
-            <h1>{error ? 'Connection lost' : updated ? 'Waiting for payment' : 'Connecting…'}</h1>
-            <div>{error ? 'Updates paused' : realPayments ? 'Live payments appear here' : 'Simulated payments appear here'}</div>
+            <h1>{stale ? 'Data out of date' : error ? 'Sync interrupted' : updated ? 'Waiting for payment' : 'Connecting…'}</h1>
+            <div>{error || stale ? 'Checking for updates…' : realPayments ? 'Live payments appear here' : 'Simulated payments appear here'}</div>
           </>}
+          </div>
         </div>
-        </div>
-        {!realPayments && <button disabled={!!current} onClick={() => previewing(true)}><span aria-hidden="true">▷</span> Preview</button>}
+        {!current && updated && !stale && !error && settings.promo && <div className="ctPromo"><bdi>{settings.promo}</bdi></div>}
+        {queue.length > 1 && <div className="ctPending">{queue.length - 1} more in queue</div>}
+        {!policy.locked && <>{!realPayments && <button disabled={!!current} onClick={() => previewing(true)}><span aria-hidden="true">▷</span> Preview</button>}</>}
       </div>
       <aside>
         <h2>Recent successes</h2>
-        <div className="ctConnection" role="status">
-          {error ? <><span>Offline · {updated ? `Last sync ${time.format(updated)} EAT` : 'Load failed'}</span>
-            <button disabled={busy} onClick={() => refresh.current()}>Retry</button></>
-            : updated ? '● Connected' : 'Loading payments…'}
-        </div>
+        {recent.length > 0 && <p className="ctTimes">Times shown: created · EAT</p>}
         {recent.map(p => <div className="ctRow" key={p.id}>
-          <strong>KES {amount(p)}</strong>
-          <div><Icon name={p.method}/> {methods[p.method]} · {p.id.slice(-6)}
-            <time>{time.format(new Date(p.createdAt))} EAT</time></div>
-          {p.payerLabel && <div className="ctPayer">From {p.payerLabel}</div>}
+          <strong>{privateMode ? 'Successful' : `KES ${amount(p)}`}</strong>
+          <div><Icon name={p.method}/> {methods[p.method]}{staff && <> · {p.id.slice(-6)}</>}
+            <time dateTime={p.createdAt}>{date.format(new Date(p.createdAt))} · {time.format(new Date(p.createdAt))}</time></div>
+          {staff && p.payerLabel && <div className="ctPayer">From <bdi>{p.payerLabel}</bdi></div>}
         </div>)}
         {updated && !recent.length && <div className="ctRow">No successful payments yet.</div>}
       </aside>

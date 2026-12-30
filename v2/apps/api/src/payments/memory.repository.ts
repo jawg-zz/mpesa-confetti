@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { CreatePaymentRequest, PaymentStatus, PaymentSummary } from '@confetti/contracts';
 import { canTransitionPaymentStatus } from '@confetti/contracts';
-import { normalizeLivePaymentCreatedAt, type CreateLivePendingInput, type InsertPromotedPaymentInput, type PaymentRepository, type UpsertLivePaymentInput } from './repository';
+import { assertCompatible, SettlementConflict, normalizeLivePaymentCreatedAt, type CreateLivePendingInput, type InsertPromotedPaymentInput, type PaymentRepository, type UpsertLivePaymentInput } from './repository';
 
 /** Explicit local/test adapter. It is not durable and must never be used for staging deployment. */
 export class MemoryPaymentRepository implements PaymentRepository {
+  private readonly transactions = new Map<string, string>();
+  private readonly invoiceTransactions = new Map<string, string>();
   private readonly rows = new Map<string, PaymentSummary>();
   private readonly byProviderReference = new Map<string, string>();
   async list() { return [...this.rows.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)); }
@@ -46,6 +48,14 @@ export class MemoryPaymentRepository implements PaymentRepository {
     // and never duplicate by provider_reference.
     const existingId = this.byProviderReference.get(input.providerReference);
     const existing = existingId ? this.rows.get(existingId) ?? null : null;
+    if (existing) assertCompatible(existing, input);
+    if (input.transaction && input.status === 'succeeded') {
+      const owner = this.transactions.get(input.transaction);
+      const previous = this.invoiceTransactions.get(input.providerReference);
+      if ((owner && owner !== input.providerReference) || (previous && previous !== input.transaction)) throw new SettlementConflict();
+      this.transactions.set(input.transaction, input.providerReference);
+      this.invoiceTransactions.set(input.providerReference, input.transaction);
+    }
     const providedCreatedAt = normalizeLivePaymentCreatedAt(input.createdAt);
     if (!existing) {
       const item: PaymentSummary = { id: randomUUID(), status: input.status, method: input.method, amountMinor: input.amountMinor, currency: 'KES', payerLabel: input.payerLabel ?? null, isSimulated: false, createdAt: providedCreatedAt ?? new Date().toISOString() };

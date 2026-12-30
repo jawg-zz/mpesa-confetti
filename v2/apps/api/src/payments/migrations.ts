@@ -9,13 +9,17 @@ const MIGRATIONS: Array<{ file: string; version: string }> = [
   { file: '004_shadow_promotion.sql', version: '004_shadow_promotion' },
   { file: '005_shadow_method_correction.sql', version: '005_shadow_method_correction' },
   { file: '006_access_rate_limits.sql', version: '006_access_rate_limits' },
+  { file: '007_delivery.sql', version: '007_delivery' },
+  { file: '008_operations.sql', version: '008_operations' },
+  { file: '010_fulfilment.sql', version: '010_fulfilment' },
+  { file: '011_fulfilment_matches.sql', version: '011_fulfilment_matches' },
 ];
 
 /**
  * Applies the idempotent v2 migrations, in order, to the configured
  * staging database: 001_v2_foundation.sql, then 002_webhook_inbox.sql,
  * then 003_shadow_payments.sql, then 004_shadow_promotion.sql, then
- * 005_shadow_method_correction.sql, then 006_access_rate_limits.sql.
+ * 005_shadow_method_correction.sql, 006_access_rate_limits.sql, then delivery, operations and fulfilment.
  * Each version is recorded in
  * confetti_v2.schema_migrations.
  *
