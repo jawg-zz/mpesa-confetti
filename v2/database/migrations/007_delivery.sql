@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS confetti_v2.delivery_scan (
   last_contact timestamptz, last_unreachable timestamptz,
   failures integer NOT NULL DEFAULT 0
 );
+-- Existing in-progress scans have an unknown cap and must restart at the head.
+ALTER TABLE confetti_v2.delivery_scan
+  ADD COLUMN IF NOT EXISTS page_size integer CHECK (page_size BETWEEN 1 AND 100);
 INSERT INTO confetti_v2.delivery_scan(singleton) VALUES (true) ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS confetti_v2.delivery_exception (
   fingerprint text PRIMARY KEY, reason text NOT NULL,

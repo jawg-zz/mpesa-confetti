@@ -252,14 +252,14 @@ export class LiveReconcileWorker implements OnApplicationBootstrap, OnModuleDest
           || (batch.pageSize !== undefined && batch.pageSize !== pageSize))) throw new Error('inconsistent-invoice-page-size');
         fetching = false;
         result.listed += batch.invoices.length;
-        // Head and overlap are opportunistic on later slices. They cannot
-        // consume the budget reserved for the durable forward cursor.
-        // A shorter listing can invalidate both the saved page and its
-        // overlap. Restart in order rather than asking for a vanished page.
-        if (page === 1 && batch.totalPages !== undefined && forwardPage > batch.totalPages) {
+        // A page number is only meaningful with the cap that produced it.
+        // Reuse the fetched head as forward work on a reset, not as replay.
+        if (page === 1 && forwardPage > 1 && (!pageSize || checkpoint.pageSize !== pageSize
+          || (batch.totalPages !== undefined && forwardPage > batch.totalPages))) {
           forwardPage = 1;
           this.partialPage = undefined;
         }
+        // Opportunistic head and overlap reads cannot consume forward capacity.
         const replay = page < forwardPage;
         const budget: DetailBudget = {
           remaining: replay ? 2 : remainingDetails, deferred: false,
@@ -285,6 +285,12 @@ export class LiveReconcileWorker implements OnApplicationBootstrap, OnModuleDest
           }
           this.partialPage = undefined;
         }
+        if (replay && !batch.more) {
+          // The listing shrank after reading the head. Replay isn't a full scan.
+          page = 1;
+          this.partialPage = undefined;
+          break;
+        }
         more = batch.more;
         page = page === 1 ? Math.max(2, forwardPage - 1) : page + 1;
         if (result.errors) break;
@@ -294,7 +300,7 @@ export class LiveReconcileWorker implements OnApplicationBootstrap, OnModuleDest
       throw error;
     }
     const outcome = detailUnavailable ? 'gateway-error' : result.errors ? 'processing-error' : more ? 'progress' : 'complete';
-    await this.delivery.finish(checkpoint, more ? page : 1, outcome);
+    await this.delivery.finish(checkpoint, more ? page : 1, outcome, pageSize);
     return result;
   }
 

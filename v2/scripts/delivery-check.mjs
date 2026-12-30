@@ -33,11 +33,24 @@ export function assess(metrics, requireMonitorFields = false) {
   return alerts;
 }
 
-async function probe(fetchImpl, url, token, stream = false) {
+const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
+function screenSnapshot(frame) {
+  // Operations emits one default-message JSON array, not legacy ping/payment events.
+  const data = /^data: *([^\r\n]+)$/.exec(frame);
+  if (!data) return false;
+  const rows = JSON.parse(data[1]);
+  return Array.isArray(rows) && rows.length <= 100 && rows.every(row =>
+    row && Object.keys(row).length === 6 && uuid(row.id) && row.status === 'succeeded' &&
+    row.currency === 'KES' && ['mpesa','card'].includes(row.method) && Number.isSafeInteger(row.amountMinor) &&
+    row.amountMinor >= 100 && row.amountMinor <= 100000000 && typeof row.createdAt === 'string' &&
+    Number.isFinite(Date.parse(row.createdAt)));
+}
+
+async function probe(fetchImpl, url, auth = {}, stream = false) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), stream ? 22000 : 5000);
-  const headers = { Accept: stream ? 'text/event-stream' : 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
+  const timeout = stream === 'screen' ? 10000 : stream ? 22000 : 5000;
+  const timer = setTimeout(() => controller.abort(), timeout);
+  const headers = { ...auth, Accept: stream ? 'text/event-stream' : 'application/json' };
   try {
     const response = await fetchImpl(url, { headers, signal: controller.signal, redirect: 'error', cache: 'no-store' });
     if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== headers.Accept) return null;
@@ -53,6 +66,7 @@ async function probe(fetchImpl, url, token, stream = false) {
       if (stream) {
         const frames = text.split(/\r?\n\r?\n/);
         text = frames.pop();
+        if (stream === 'screen' && frames.length) return screenSnapshot(frames[0]);
         if (frames.some(frame => /^event: *(ping|payment)\r?$/m.test(frame) && /^data: *\S/m.test(frame))) return true;
       }
     }
@@ -64,22 +78,39 @@ async function probe(fetchImpl, url, token, stream = false) {
   }
 }
 
+async function scopedStream(fetchImpl, api, env) {
+  const session = env.CONFETTI_V2_MONITOR_SESSION;
+  const business = env.CONFETTI_V2_MONITOR_BUSINESS;
+  if (typeof session !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(session) ||
+      session === env.CONFETTI_V2_ADMIN_TOKEN?.trim() || session === env.CONFETTI_V2_READ_TOKEN?.trim() ||
+      !['spidmax-wifi','spidmax-cyber','spidmax-wallet'].includes(business)) return false;
+  const auth = { Cookie: `__Host-confetti_ops=${session}` };
+  const actor = await probe(fetchImpl, `${api}/operations/me`, auth);
+  if (actor?.role !== 'screen' || actor.business !== business || !uuid(actor.id)) return false;
+  return probe(fetchImpl, `${api}/operations/events`, auth, 'screen');
+}
+
 export async function check(env, fetchImpl = fetch, requireMonitorFields = false) {
   const invalid = { ok: false, alerts: ['configuration'] };
   const read = env.CONFETTI_V2_READ_TOKEN?.trim(), admin = env.CONFETTI_V2_ADMIN_TOKEN?.trim();
-  if (!read || !admin || read === admin) return invalid;
+  const mode = env.CONFETTI_V2_OPERATIONS_ENABLED;
+  const scoped = mode === 'true';
+  if (![undefined, 'false', 'true'].includes(mode) || !admin || (!scoped && !read) || read === admin) return invalid;
   let base;
   try { base = new URL(env.CONFETTI_V2_ORIGIN); } catch { return invalid; }
+  const localLegacy = !scoped && base.protocol === 'http:' && ['127.0.0.1','[::1]','localhost'].includes(base.hostname);
   if (base.username || base.password || base.search || base.hash || base.pathname !== '/' ||
-      (base.protocol !== 'https:' && !(base.protocol === 'http:' && ['127.0.0.1','[::1]','localhost'].includes(base.hostname)))) return invalid;
+      (base.protocol !== 'https:' && !localLegacy)) return invalid;
   const api = `${base.origin}/api`;
   const [health, stream, metrics] = await Promise.all([
-    probe(fetchImpl, `${api}/health`), probe(fetchImpl, `${api}/payments/events`, read, true),
-    probe(fetchImpl, `${api}/admin/delivery-health`, admin),
+    probe(fetchImpl, `${api}/health`),
+    scoped ? scopedStream(fetchImpl, api, env)
+      : probe(fetchImpl, `${api}/payments/events`, { Authorization: `Bearer ${read}` }, true),
+    probe(fetchImpl, `${api}/admin/delivery-health`, { Authorization: `Bearer ${admin}` }),
   ]);
   const alerts = assess(metrics, requireMonitorFields);
   if (health?.status !== 'ok' || health.realPayments !== true) alerts.push('api');
-  if (!stream) alerts.push('sse');
+  if (!stream) alerts.push(scoped ? 'scoped-sse' : 'sse');
   return { ok: !alerts.length, alerts };
 }
 

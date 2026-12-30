@@ -1,5 +1,5 @@
 import { businesses } from '../operations/store';
-import { checkSettlement } from './settlement';
+import { checkSettlement, successful } from './settlement';
 
 type Fields = Record<string, unknown>;
 interface Canonical {
@@ -62,6 +62,36 @@ export function routingCodes(event: unknown, p: Canonical, previousBusiness?: st
   if ('reason' in checked || checked.method !== p.method || (checked.transaction && checked.transaction !== p.provider_transaction)) return [];
   if (payment && (!checked.transaction || payment.amount_cents !== invoice.total_amount_cents || payment.amount_currency !== 'KES'
     || payment.payment_status !== 'succeeded' || (payment.payable == null && payment.lago_payable_id !== p.provider_reference))) return [];
+  return collectCodes(sources,p,payment,previousBusiness);
+}
+
+/** A claimed and digest-checked duplicate can contradict a confirmed invoice
+ * without supplying the method or full invoice required to grant access. */
+export function conflictEvidence(event: unknown, p: Canonical) {
+  if (!record(event) || typeof event.webhook_type !== 'string'
+    || !['invoice.payment_status_updated','invoice.payment_succeeded','payment.succeeded'].includes(event.webhook_type)) return null;
+  const payment = event.payment;
+  if (payment != null && !record(payment)) return null;
+  const invoice = event.invoice ?? payment?.payable;
+  if (invoice != null && !record(invoice)) return null;
+  const ref = p.provider_reference;
+  const sources = [event,...(invoice ? [invoice] : []),...(payment ? [payment] : [])];
+  const ids = payment?.invoice_ids;
+  if ((invoice?.lago_id ?? payment?.lago_payable_id) !== ref || (event.invoice && payment?.payable)
+    || (invoice && invoice.lago_id !== ref) || (invoice?.id != null && invoice.id !== ref)
+    || (invoice?.lagoId != null && invoice.lagoId !== ref)
+    || (payment?.lago_payable_id != null && payment.lago_payable_id !== ref)
+    || (payment?.payable_type != null && payment.payable_type !== 'Invoice')
+    || (ids != null && (!Array.isArray(ids) || ids.length !== 1 || ids[0] !== ref))
+    || sources.some(s => [s.test_mode,s.is_simulated,s.sandbox,s.simulated].some(v => v != null && v !== false))
+    || !successful(payment?.payment_status ?? invoice?.payment_status)) return null;
+  // Expose only a contradiction predicate, never grantable codes.
+  return { invoice: invoice ?? undefined, payment: payment ?? undefined,
+    contradicts: (business?: string) => !!business && collectCodes(sources,p,payment,business)
+      .some(code => businesses.get(code) !== business) };
+}
+
+function collectCodes(sources: Fields[], p: Canonical, payment?: Fields | null, previousBusiness?: string) {
   const providerId = p.method === 'mpesa' && typeof payment?.provider_payment_id === 'string' && payment.provider_payment_id.trim()
     ? payment.provider_payment_id : null;
   const codes: string[] = [];

@@ -87,7 +87,7 @@ it('bounds detail requests, progresses past unresolved head/overlap rows and ret
   let fail = true, calls = 0;
   const worker = new LiveReconcileWorker(payments, events, {
     listInvoices: async () => [],
-    listInvoicePage: async page => ({ more: page < 5, invoices: page === 5 ? [summary('target')]
+    listInvoicePage: async page => ({ more: page < 5, pageSize: 25, invoices: page === 5 ? [summary('target')]
       : Array.from({ length: 25 }, (_, i) => summary(`${page}-${i}`)) }),
     getInvoice: async id => {
       calls++;
@@ -198,4 +198,55 @@ it('does not mark a scan complete when the last page implies a different offset'
   changed = false;
   assert.equal((await worker.reconcileNow()).created, 18);
   assert.equal((await payments.list()).length, 68);
+});
+
+for (const restart of [false, true]) it(`restarts from the head on a larger cap ${restart ? 'after restart' : 'between ticks'}`, async () => {
+  const delivery = new DeliveryStore(), payments = new MemoryPaymentRepository(), pages: number[] = [];
+  let cap = 2;
+  const gateway = offlinePages(page => {
+    pages.push(page);
+    return pageFixture(page, 25, cap);
+  });
+  const makeWorker = () => new LiveReconcileWorker(payments, events, gateway, { delivery });
+  let worker = makeWorker();
+  await worker.reconcileNow();
+  assert.deepEqual(pages.splice(0), [1, 2, 3, 4]);
+  const old = await delivery.checkpoint();
+  assert.equal(old.page, 5);
+  assert.equal(old.pageSize, 2);
+  cap = 5; // Old overlap would start at row 16, skipping rows 9-15.
+  if (restart) worker = makeWorker();
+  await worker.reconcileNow();
+  assert.deepEqual(pages.splice(0), [1, 2, 3, 4]);
+  await delivery.finish(old, 7, 'progress', 2);
+  const current = await delivery.checkpoint();
+  assert.equal(current.page, 5);
+  assert.equal(current.pageSize, 5);
+  assert.equal((await payments.list()).length, 20);
+  await worker.reconcileNow();
+  assert.deepEqual(pages, [1, 4, 5]);
+  assert.equal((await payments.list()).length, 25);
+  assert.equal((await delivery.checkpoint()).page, 1);
+});
+
+it('rescans a legacy checkpoint with unknown page size and preserves the new cap on failure', async () => {
+  const delivery = new DeliveryStore(), payments = new MemoryPaymentRepository(), pages: number[] = [];
+  await delivery.finish(await delivery.checkpoint(), 5, 'progress');
+  let fail = false;
+  const gateway = offlinePages(page => {
+    pages.push(page);
+    if (fail && page === 5) throw new Error('offline');
+    return pageFixture(page, 25, 5);
+  });
+  const scan = () => new LiveReconcileWorker(payments, events, gateway, { delivery }).reconcileNow();
+  await scan();
+  assert.deepEqual(pages.splice(0), [1, 2, 3, 4]);
+  fail = true;
+  await assert.rejects(scan());
+  assert.equal((await delivery.checkpoint()).pageSize, 5);
+  assert.equal((await delivery.checkpoint()).page, 5);
+  fail = false;
+  await scan();
+  assert.deepEqual(pages, [1, 4, 5, 1, 4, 5]);
+  assert.equal((await payments.list()).length, 25);
 });

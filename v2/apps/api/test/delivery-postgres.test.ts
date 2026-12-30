@@ -242,6 +242,49 @@ if (bin) it('PG16: disposable migration, delivery outcomes, retry, recovery and 
           assert.deepEqual(await hooked.findByProviderReference(ref),saved);
           assert.equal((await pool.query('SELECT provider_transaction FROM confetti_v2.payments WHERE id=$1',[saved.id])).rows[0].provider_transaction,original.payment.lago_id);
         }
+        // Real signed duplicates, not calls to the routing helper or the resolver.
+        for (const kind of ['invoice','payment']) {
+          const ref = randomUUID();
+          const initial = {webhook_type:'invoice.payment_status_updated',invoice:{...trusted,lago_id:ref}};
+          assert.equal((await signed(initial)).created,1);
+          const saved = await hooked.findByProviderReference(ref);
+          assert.ok(saved);
+          const order = parseBinding(scope,{kind:'wifi',accountId:randomUUID(),productId:randomUUID(),orderId:randomUUID(),amountMinor:200,currency:'KES'});
+          assert.equal(await transaction(pool,tx => bind(tx,runtime.service!,scope,ref,order)),'queued');
+          const inspect = async () => (await pool.query(`SELECT j.id,j.state,e.inbox_id,e.provider_transaction,
+              e.revoked_at IS NOT NULL AS revoked, d.id IS NOT NULL AS dispatchable
+            FROM confetti_v2.fulfilment_evidence e JOIN confetti_v2.fulfilment_outbox j USING(payment_id)
+            LEFT JOIN confetti_v2.fulfilment_dispatchable d ON d.id=j.id WHERE e.payment_id=$1`,[saved.id])).rows;
+          const before = await inspect();
+          assert.equal(before.length,1);
+          assert.equal(before[0].provider_transaction,null);
+          assert.equal(before[0].dispatchable,true);
+          const {payment_method:unused,...methodless} = initial.invoice;
+          assert.equal((await signed({...initial,invoice:methodless})).ignored,1);
+          assert.deepEqual(await inspect(),before);
+          const transactionId = randomUUID();
+          const paymentOnly = {webhook_type:'payment.succeeded',payment:{...event.payment,lago_id:transactionId,lago_payable_id:ref}};
+          assert.equal((await signed(paymentOnly)).duplicates,1);
+          const enriched = {...before[0],provider_transaction:transactionId};
+          assert.deepEqual(await inspect(),[enriched]);
+          assert.deepEqual(await binding(ref),{business:'spidmax-wifi',source:'metadata'});
+          assert.equal((await signed({...paymentOnly,retry:true})).duplicates,1);
+          assert.deepEqual(await inspect(),[enriched]);
+          const conflict = kind === 'invoice'
+            ? {...initial,invoice:{...methodless,business_code:'CY'}}
+            : {...paymentOnly,payment:{...paymentOnly.payment,payment_method:null,metadata:{merchant_code:'CY'}}};
+          assert.equal((await signed(conflict)).ignored,1);
+          assert.deepEqual(await inspect(),[{...enriched,state:'dead',revoked:true,dispatchable:false}]);
+          assert.deepEqual(await binding(ref),{business:null,source:'conflict'});
+          assert.deepEqual(await hooked.findByProviderReference(ref),saved);
+        }
+        const unbound = randomUUID();
+        const {business_code:unused,...noCode} = trusted;
+        assert.equal((await signed({webhook_type:'invoice.payment_status_updated',invoice:{...noCode,lago_id:unbound}})).created,1);
+        assert.equal((await signed({webhook_type:'payment.succeeded',payment:{...event.payment,lago_id:randomUUID(),
+          lago_payable_id:unbound,merchant_code:'WF'}})).duplicates,1);
+        assert.equal(await binding(unbound),undefined);
+        assert.equal((await pool.query('SELECT 1 FROM confetti_v2.fulfilment_evidence WHERE reference=$1',[unbound])).rowCount,0);
         assert.equal(await runtime.service!.runOne(),'idle');
       } finally { await app.close(); }
     } finally { process.chdir(previous); }

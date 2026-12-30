@@ -1,6 +1,6 @@
 const allowed = ['configuration', 'dokploy', 'monitor', 'metrics', 'backlog', 'failed', 'stalled',
   'ignored-success', 'exceptions', 'reconciliation-only', 'reconciliation-failed', 'stale', 'scan-incomplete',
-  'outbox-dead', 'outbox-overdue', 'outbox-excluded', 'lago', 'api', 'sse'];
+  'outbox-dead', 'outbox-overdue', 'outbox-excluded', 'lago', 'api', 'sse', 'scoped-sse'];
 let incident = 'monitor';
 try {
   const r = await exec({command:'node /opt/confetti-v2/v2/scripts/ops-monitor/runner.mjs', awaitResults:true, yieldMs:35000, timeoutSeconds:35});

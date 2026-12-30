@@ -44,7 +44,7 @@ function productionEnv(row) {
       row.repository !== 'mpesa-confetti' || row.branch !== 'production' || typeof row.env !== 'string') return null;
   const env = { CONFETTI_V2_ORIGIN: origin };
   for (const line of row.env.split(/\r?\n/)) {
-    const match = /^\s*(?:export\s+)?(CONFETTI_V2_(?:READ|ADMIN)_TOKEN)\s*=\s*(.*?)\s*$/.exec(line);
+    const match = /^\s*(?:export\s+)?(CONFETTI_V2_(?:(?:READ|ADMIN)_TOKEN|OPERATIONS_ENABLED|MONITOR_(?:BUSINESS|SESSION)))\s*=\s*(.*?)\s*$/.exec(line);
     if (!match) continue;
     const [, key, raw] = match;
     const value = raw.replace(/^(['"])(.*)\1$/, '$2');

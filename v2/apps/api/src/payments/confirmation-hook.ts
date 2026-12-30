@@ -1,10 +1,10 @@
 import type { PoolClient } from 'pg';
-import { checkSettlement, successful } from './settlement';
+import { checkSettlement } from './settlement';
 import { mapLagoEvent } from './shadow-mapper';
 import { paymentFromRow } from './repository';
 import type { FulfilmentRuntime } from '../fulfilment/nest';
 import { revoke } from '../fulfilment/resolver';
-import { routingCodes } from './tenant-routing';
+import { conflictEvidence, routingCodes } from './tenant-routing';
 import { bindTrustedMetadata } from '../operations/store';
 import { deriveUniqueKey } from '../webhooks/repository';
 import type { ConfirmationHook } from './postgres.repository';
@@ -23,11 +23,14 @@ export function confirmationHook(runtime: Pick<FulfilmentRuntime,'onSettlement'>
       if (!row || row.webhook_type !== row.payload?.webhook_type || deriveUniqueKey(row.payload) !== row.unique_key) return;
       const codes = routingCodes(row.payload,row,row.business);
       if (!codes.length) {
-        // Insufficient evidence never changes ownership or authorizes capture.
-        // Preserve the stricter fulfilment rule for an existing signed match.
-        const old = await tx.query(`SELECT 1 FROM confetti_v2.fulfilment_evidence
-          WHERE payment_id=$1 AND revoked_at IS NULL FOR UPDATE`,[id]);
-        if (old.rowCount) await revoke(tx,id);
+        if (conflictEvidence(row.payload,row)?.contradicts(row.business)) {
+          await bindTrustedMetadata(tx,id,row.provider_reference,['routing-conflict']);
+          await revoke(tx,id);
+        } else {
+          // The no-inbox overload can only enrich an existing, matching proof.
+          // Never ask capture() to interpret an incomplete duplicate as a grant.
+          await runtime.onSettlement(tx,id);
+        }
         return;
       }
       await bindTrustedMetadata(tx,id,row.provider_reference,codes);
@@ -54,21 +57,15 @@ export async function quarantineClaimedConflict(tx: PoolClient, inboxId: number 
     WHERE NOT p.is_simulated AND p.status='succeeded' AND p.currency='KES'
       AND p.first_confirmed_at IS NOT NULL AND p.confirmation_source IS NOT NULL FOR UPDATE OF p`,[inboxId]);
   if (!p) return false;
-  const { rows:[row] } = await tx.query(`SELECT webhook_type,payload,unique_key FROM confetti_v2.webhook_inbox
-    WHERE id=$1 AND provider='lago' AND locked_at IS NOT NULL AND processed_at IS NULL FOR UPDATE`,[inboxId]);
+  const { rows:[row] } = await tx.query(`SELECT i.webhook_type,i.payload,i.unique_key,b.business
+    FROM confetti_v2.webhook_inbox i LEFT JOIN confetti_v2.ops_binding b ON b.payment_id=$2
+    WHERE i.id=$1 AND i.provider='lago' AND i.locked_at IS NOT NULL AND i.processed_at IS NULL FOR UPDATE OF i`,[inboxId,p.id]);
   const event = row?.payload;
-  if (!event || event.webhook_type !== row.webhook_type || deriveUniqueKey(event) !== row.unique_key
-    || !['invoice.payment_status_updated','invoice.payment_succeeded','payment.succeeded'].includes(row.webhook_type)) return false;
-  const payment = event.payment, invoice = event.invoice ?? payment?.payable;
+  if (!event || event.webhook_type !== row.webhook_type || deriveUniqueKey(event) !== row.unique_key) return false;
+  const evidence = conflictEvidence(event,p);
+  if (!evidence) return false;
+  const { payment, invoice } = evidence;
   const reference = p.provider_reference;
-  if ((invoice?.lago_id ?? payment?.lago_payable_id) !== reference || (event.invoice && payment?.payable)
-    || (invoice && invoice.lago_id !== reference)
-    || (invoice?.id != null && invoice.id !== reference) || (invoice?.lagoId != null && invoice.lagoId !== reference)
-    || (payment?.lago_payable_id != null && payment.lago_payable_id !== reference)
-    || (payment?.payable_type != null && payment.payable_type !== 'Invoice')
-    || (payment?.invoice_ids != null && (!Array.isArray(payment.invoice_ids) || payment.invoice_ids.length !== 1 || payment.invoice_ids[0] !== reference))
-    || [event,invoice,payment].some(s => s && [s.test_mode,s.is_simulated,s.simulated,s.sandbox].some(v => v != null && v !== false))
-    || !successful(payment?.payment_status ?? invoice?.payment_status)) return false;
   const mapped = mapLagoEvent(event);
   const canonical = paymentFromRow(p);
   const checked = checkSettlement(invoice,canonical,reference,canonical.amountMinor,payment,
@@ -80,7 +77,7 @@ export async function quarantineClaimedConflict(tx: PoolClient, inboxId: number 
       || (checked.reason === 'invalid-currency' && wrongCurrency)
     : !!checked.transaction && (p.provider_transaction != null ? checked.transaction !== p.provider_transaction
       : !!(await tx.query('SELECT 1 FROM confetti_v2.payments WHERE provider_transaction=$1 AND id<>$2', [checked.transaction,p.id])).rowCount);
-  if (!mismatch) return false;
+  if (!mismatch && !evidence.contradicts(row.business)) return false;
   await bindTrustedMetadata(tx,p.id,reference,['settlement-conflict']);
   await revoke(tx,p.id);
   await tx.query(`UPDATE confetti_v2.webhook_inbox SET processed_at=now(),locked_at=NULL,
