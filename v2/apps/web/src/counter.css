@@ -89,6 +89,11 @@
 .ctSettings label.ctVoice,.ctSettings form>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .ctSettings label.ctVoice{cursor:pointer;min-height:44px;flex-wrap:nowrap}
 .ctSettings input[type=checkbox]{width:21px;min-height:21px;flex:none;accent-color:#ffc760}
+.ctSoundSettings{min-width:0;display:grid;gap:8px;margin:0;padding:10px;border:1px solid var(--line);border-radius:12px}
+.ctSoundSettings legend{padding:0 5px;color:var(--gold);font-size:15px;font-weight:700}
+.ctSoundSettings input[type=range]{margin:0;padding:0;accent-color:#ffc760;background:transparent;cursor:pointer}
+.ctSoundPreview{display:flex;flex-wrap:wrap;align-items:center;gap:6px 11px}
+.ctSoundPreview p{flex:1 1 9em}
 .ctSettings p{margin:0;line-height:1.45;font-size:14px;color:#c2dcd1}
 .ctSettings form>div button:first-child{margin-right:auto}
 .ctSettings button[type=submit]{background:var(--gold);color:#042621}

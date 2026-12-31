@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { CelebrationSample, celebrationNames, celebrationStyles, type CelebrationChoice } from './counterCelebrations';
+import { useRef, useState, type FormEvent } from 'react';
+import { CelebrationSample, celebrationNames, celebrationStyles, type CelebrationChoice, type CelebrationStyle } from './counterCelebrations';
+import { soundNames, type CounterSound, type useCounterAudio } from './counterAudio';
 
 export interface ScreenSettings {
   brand: string;
@@ -7,6 +8,9 @@ export interface ScreenSettings {
   privacy: 'shared' | 'private' | 'staff';
   style: CelebrationChoice;
   intensity: 'still' | 'gentle' | 'lively';
+  sound: CounterSound;
+  volume: number;
+  muted: boolean;
 }
 
 // Trusted host input only; not a substitute for API authorization.
@@ -18,7 +22,7 @@ export interface ScreenPolicy {
 
 const defaults: ScreenSettings = {
   brand: 'confetti', promo: 'Thank you for shopping with us', privacy: 'shared',
-  style: 'rotate', intensity: 'lively',
+  style: 'rotate', intensity: 'lively', sound: 'auto', volume: 65, muted: true,
 };
 
 function plain(value: unknown, limit: number, fallback: string) {
@@ -33,6 +37,9 @@ function normalize(input: Partial<ScreenSettings>): ScreenSettings {
     privacy: input.privacy === 'private' || input.privacy === 'staff' ? input.privacy : 'shared',
     style: input.style && celebrationStyles.some(style => style === input.style) ? input.style : defaults.style,
     intensity: input.intensity === 'still' || input.intensity === 'gentle' ? input.intensity : 'lively',
+    sound: input.sound && celebrationStyles.some(style => style === input.sound) ? input.sound : defaults.sound,
+    volume: typeof input.volume === 'number' && Number.isFinite(input.volume) ? Math.min(100, Math.max(0, Math.round(input.volume))) : defaults.volume,
+    muted: input.muted !== false,
   };
 }
 
@@ -48,12 +55,12 @@ export function useScreenSettings(policy: ScreenPolicy) {
     return normalize(policy.defaults ?? defaults);
   });
   const [temporary, setTemporary] = useState(false);
-  const [voice, setVoice] = useState(false);
-  function save(input: ScreenSettings, speak: boolean) {
+  const [voice, setVoice] = useState({ enabled: false, amount: false });
+  function save(input: ScreenSettings, speak: boolean, speakAmount: boolean) {
     if (policy.locked) return;
     const next = normalize(input);
     setSettings(next);
-    setVoice(speak);
+    setVoice({ enabled: speak, amount: speak && speakAmount && next.privacy !== 'private' });
     try {
       localStorage.setItem(key, JSON.stringify({ ...next, privacy: next.privacy === 'staff' ? 'shared' : next.privacy }));
       setTemporary(false);
@@ -62,84 +69,80 @@ export function useScreenSettings(policy: ScreenPolicy) {
   return { settings, temporary, voice, save };
 }
 
-function localEnglish() {
-  try {
-    if (typeof SpeechSynthesisUtterance === 'undefined') return;
-    return window.speechSynthesis?.getVoices().find(v => v.localService === true && /^en(-|_|$)/i.test(v.lang));
-  } catch { return undefined; }
-}
-
-export function useAnnouncement(id: string | undefined, enabled: boolean, real: boolean) {
-  const [available, setAvailable] = useState(() => !!localEnglish());
-  const [failed, setFailed] = useState(false);
-  const last = useRef<string>();
-  useEffect(() => {
-    const update = () => setAvailable(!!localEnglish());
-    window.speechSynthesis?.addEventListener('voiceschanged', update);
-    update();
-    return () => window.speechSynthesis?.removeEventListener('voiceschanged', update);
-  }, []);
-  useEffect(() => {
-    setFailed(false);
-    if (!id || last.current === id) return;
-    last.current = id;
-    if (!enabled || !available) return;
-    const voice = localEnglish();
-    if (!voice) { setAvailable(false); return; }
-    try {
-      const message = new SpeechSynthesisUtterance(real ? 'Payment received.' : 'Simulated payment received.');
-      message.voice = voice;
-      message.lang = voice.lang;
-      message.onerror = () => setFailed(true);
-      window.speechSynthesis.speak(message);
-      return () => {
-        message.onerror = null;
-        window.speechSynthesis.cancel();
-      };
-    } catch { setFailed(true); }
-  }, [id, enabled, real, available]);
-  return { available, failed };
-}
-
-type Controls = ReturnType<typeof useScreenSettings> & { available: boolean; onOpenChange: (open: boolean) => void };
-export function ScreenControls({ settings, save, voice, available, onOpenChange }: Controls) {
+type Controls = ReturnType<typeof useScreenSettings> & {
+  audio: ReturnType<typeof useCounterAudio>; nextRotation: CelebrationStyle; onOpenChange: (open: boolean) => void;
+};
+export function ScreenControls({ settings, save, voice, audio, nextRotation, onOpenChange }: Controls) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState(settings);
   const [speak, setSpeak] = useState(false);
+  const [speakAmount, setSpeakAmount] = useState(false);
+  const { voiceAvailable, state, previewStatus, stopPreview } = audio;
+  const previewStyle = draft.sound !== 'auto' ? draft.sound : draft.style === 'rotate' ? nextRotation : draft.style;
+  function updateSound(patch: Partial<ScreenSettings>) {
+    stopPreview();
+    setDraft({ ...draft, ...patch });
+  }
   function open() {
     setDraft(settings);
-    setSpeak(voice);
+    setSpeak(voice.enabled);
+    setSpeakAmount(voice.amount);
     dialog.current?.showModal();
     onOpenChange(true);
   }
   function submit(event: FormEvent) {
     event.preventDefault();
-    save(draft, available && speak);
+    if (!draft.muted && draft.volume > 0) audio.unlock();
+    stopPreview();
+    save(draft, voiceAvailable && speak, speakAmount);
     dialog.current?.close();
   }
   return <>
     <button aria-haspopup="dialog" onClick={open}>Settings</button>
-    <dialog className="ctSettings" ref={dialog} onClose={() => onOpenChange(false)} aria-labelledby="ctTitle">
+    <dialog className="ctSettings" ref={dialog} onClose={() => { stopPreview(); onOpenChange(false); }} aria-labelledby="ctTitle">
       <form onSubmit={submit}>
         <h2 id="ctTitle">Screen settings</h2>
         <label>Display name<input maxLength={32} value={draft.brand} onChange={e => setDraft({ ...draft, brand: e.target.value })}/></label>
         <label>Idle message · blank to hide<input maxLength={92} value={draft.promo} onChange={e => setDraft({ ...draft, promo: e.target.value })}/></label>
-        <label>Privacy<select aria-label="Privacy" value={draft.privacy} onChange={e => setDraft({ ...draft, privacy: e.target.value as ScreenSettings['privacy'] })}>
+        <label>Privacy<select aria-label="Privacy" value={draft.privacy} onChange={e => {
+          const privacy = e.target.value as ScreenSettings['privacy'];
+          if (privacy === 'private') setSpeakAmount(false);
+          setDraft({ ...draft, privacy });
+        }}>
           <option value="shared">Shared · hide payer and reference</option>
           <option value="private">Private · also hide amount</option>
           <option value="staff">Staff · show payer and short reference</option>
         </select></label>
-        <label>Celebration<select aria-label="Celebration" value={draft.style} onChange={e => setDraft({ ...draft, style: e.target.value as ScreenSettings['style'] })}>
+        <label>Celebration<select aria-label="Celebration" value={draft.style} onChange={e => updateSound({ style: e.target.value as ScreenSettings['style'] })}>
           {(['rotate', ...celebrationStyles] as const).map(style => <option key={style} value={style}>{celebrationNames[style]}</option>)}
         </select></label>
         <CelebrationSample choice={draft.style}/>
         <label>Motion<select aria-label="Motion" value={draft.intensity} onChange={e => setDraft({ ...draft, intensity: e.target.value as ScreenSettings['intensity'] })}>
           <option value="lively">Lively</option><option value="gentle">Gentle</option><option value="still">Still</option>
         </select></label>
-        <label className="ctVoice"><input type="checkbox" checked={available && speak} disabled={!available} onChange={e => setSpeak(e.target.checked)}/>
-          {available ? 'Announce success · local voice only' : 'No local English voice available'}</label>
+        <fieldset className="ctSoundSettings">
+          <legend>Counter audio</legend>
+          <label>Sound<select aria-label="Sound" value={draft.sound} onChange={e => updateSound({ sound: e.target.value as CounterSound })}>
+            {(['auto', ...celebrationStyles] as const).map(sound => <option key={sound} value={sound}>{soundNames[sound]}</option>)}
+          </select></label>
+          <label><span>Volume · {draft.volume}%</span><input type="range" aria-label="Volume" aria-valuetext={draft.volume + '%'} min="0" max="100" value={draft.volume}
+            onChange={e => updateSound({ volume: e.currentTarget.valueAsNumber })}/></label>
+          <label className="ctVoice"><input type="checkbox" aria-label="Mute" checked={draft.muted} onChange={e => updateSound({ muted: e.target.checked })}/>
+            Mute sound and voice</label>
+          <p>Volume and Mute apply to effects and voice. Counter audio starts muted on new screens.</p>
+          <div className="ctSoundPreview"><button type="button" onClick={() => audio.preview(previewStyle, draft.muted, draft.volume)}>Preview sound</button>
+            <p role="status">{previewStatus || (state === 'unsupported' ? 'Sound effects are not supported in this browser.' : state === 'blocked' ? 'Sound is blocked. Try Preview sound after unmuting.' : '')}</p></div>
+          <label className="ctVoice"><input type="checkbox" checked={voiceAvailable && speak} disabled={!voiceAvailable} onChange={e => {
+            setSpeak(e.target.checked);
+            if (!e.target.checked) setSpeakAmount(false);
+          }}/>{voiceAvailable ? 'Announce success · local English voice only' : 'No local English voice available'}</label>
+          <label className="ctVoice"><input type="checkbox" checked={speakAmount && speak && voiceAvailable && draft.privacy !== 'private'}
+            disabled={!speak || !voiceAvailable || draft.privacy === 'private'} onChange={e => setSpeakAmount(e.target.checked)}/>
+            Include the payment amount aloud for this session</label>
+          <p>Amounts are never spoken in Private mode. Voice never reads payer details or references.</p>
+        </fieldset>
         <p>Use public text only. Voice and staff mode reset on reload. Device reduced motion takes priority.</p>
-        <div><button type="button" onClick={() => { setDraft(defaults); setSpeak(false); }}>Defaults</button>
+        <div><button type="button" onClick={() => { updateSound(defaults); setSpeak(false); setSpeakAmount(false); }}>Defaults</button>
           <button type="button" onClick={() => dialog.current?.close()}>Cancel</button><button type="submit">Save</button></div>
       </form>
     </dialog>

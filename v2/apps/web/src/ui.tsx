@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { ScreenControls, useAnnouncement, useScreenSettings, type ScreenPolicy } from './counterSettings';
+import { ScreenControls, useScreenSettings, type ScreenPolicy } from './counterSettings';
+import { useCounterAudio } from './counterAudio';
 import { CelebrationScene, TrophyArtwork, celebrationStyles, type CelebrationStyle } from './counterCelebrations';
 import { usePaymentStream } from './paymentStream';
 import type { PaymentSummary } from '@confetti/contracts';
@@ -357,7 +358,17 @@ function CounterScreen({ realPayments, policy, display }: { realPayments: boolea
     setShown({ id: head.id, style: nextStyle, next: rotating ? (shown.next + 1) % celebrationStyles.length : shown.next });
   }
   const activeStyle = current === sample ? nextStyle : current && shown.id === current.id ? shown.style : undefined;
-  const speech = useAnnouncement(presenting ? head?.id : undefined, voice, realPayments);
+  const audible = presenting && current === head && activeStyle ? head : undefined;
+  const audio = useCounterAudio({
+    id: audible?.id,
+    style: settings.sound === 'auto' ? activeStyle ?? nextStyle : settings.sound,
+    volume: settings.volume, muted: settings.muted, voice: voice.enabled, real: realPayments,
+    amountMinor: voice.amount && !privateMode ? audible?.amountMinor : undefined,
+    previewAllowed: editing && visible && !locked && !policy.locked,
+  });
+  const silent = settings.muted || settings.volume === 0;
+  const soundStatus = silent ? 'Audio muted' : audio.state === 'unsupported' ? 'Sound effects unsupported' :
+    audio.state === 'ready' ? 'Sound on' : audio.state === 'blocked' ? 'Sound blocked · click or press a key' : 'Click or press a key to enable sound';
   useEffect(() => {
     function tick() { setNow(Date.now()); setVisible(!document.hidden); }
     const timer = window.setInterval(tick, 1000);
@@ -389,7 +400,7 @@ function CounterScreen({ realPayments, policy, display }: { realPayments: boolea
     <div className="ctBar">
       <div className="ctLogo"><span aria-hidden="true">✳ </span><bdi>{settings.brand}</bdi></div>
       <strong>{realPayments ? 'Live payments' : 'Sandbox · Simulated only · No real money'}</strong>
-      <nav>{!policy.locked && <><a href="/">Dashboard</a><ScreenControls {...controls} available={speech.available} onOpenChange={setEditing}/></>}{fullscreen}{display && <button onClick={display.signOut}>Sign out</button>}</nav>
+      <nav>{!policy.locked && <><a href="/">Dashboard</a><ScreenControls {...controls} audio={audio} nextRotation={celebrationStyles[shown.next]} onOpenChange={setEditing}/></>}{fullscreen}{display && <button onClick={display.signOut}>Sign out</button>}</nav>
     </div>
     <div className="ctHealth ctCounterContent">
       <div role="status" className="ctConnection" data-healthy={stream === 'Online' && !error && updated && !stale}>
@@ -398,7 +409,8 @@ function CounterScreen({ realPayments, policy, display }: { realPayments: boolea
           {updated && <> · Last sync <time dateTime={updated.toISOString()}>{stale && `${date.format(updated)} · `}{time.format(updated)} EAT</time></>}</span>
       </div>
       {(error || stale) && <button disabled={busy} onClick={() => refresh.current()}>Retry</button>}
-      <span>{staff ? 'Staff · payer visible' : privateMode ? 'Private' : 'Shared'}{voice && (speech.available && !speech.failed ? ' · Voice on' : ' · Voice unavailable')}</span>
+      <span>{staff ? 'Staff · payer visible' : privateMode ? 'Private' : 'Shared'}</span>
+      <span role="status">{soundStatus}{voice.enabled && !silent && (audio.voiceAvailable && !audio.voiceFailed ? ' · Voice on' : ' · Voice unavailable')}</span>
       {controls.temporary && <span role="status">Settings not saved on device</span>}
     </div>
     <div className="ctBody ctCounterContent">
