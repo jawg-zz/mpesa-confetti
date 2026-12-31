@@ -94,25 +94,11 @@
 .ctSettings button[type=submit]{background:var(--gold);color:#042621}
 .ctSettings button[type=submit]:enabled:hover{background:#fff1ce}
 
-/* Both light bands stay behind the receipt. No moving layers unless enabled. */
-.ctPulse,.ctBurst{display:none;pointer-events:none}
 @media(prefers-reduced-motion:no-preference){
   .counter[data-motion=still] *{animation:none;transition:none}
   .counter[data-motion=gentle] .orbitSpin{animation:none}
-  .counter:not([data-motion=still])[data-effect=pulse] .ctPulse{display:block;position:absolute;inset:0;overflow:hidden;z-index:-1}
-  .ctPulse::before,.ctPulse::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 30%,#ffda8c33,transparent 70%);animation:ctSweep 1.6s ease-in-out both}
-  .ctPulse::after{background:radial-gradient(ellipse at center,#ffdb7b42,transparent 65%);animation:ctGlow 1.4s .25s both}
-  [data-motion=gentle] .ctPulse::before{display:none}
-  [data-motion=lively] .ctBurst,[data-motion=gentle][data-effect=sparkle] .ctBurst{display:block;position:absolute;inset:0;color:var(--gold)}
-  .ctBurst span{position:absolute;inset:0}
-  .ctBurst i{display:block;position:absolute;top:2%;left:50%;font:normal clamp(15px,3cqw,34px) Arial;animation:ctScatter 1.35s ease-out both}
-  .ctBurst span:nth-child(even) i{animation-delay:.18s;color:#a3f5d2}
-  [data-motion=gentle] .ctBurst i{animation-name:ctGlow}
   [data-motion=lively] .ctSeal:has(.orbitTick) .orbitCore{animation:ctSealIn .62s cubic-bezier(.2,.85,.34,1.28)}
   @keyframes ctSealIn{from{transform:scale(.28)}}
-  @keyframes ctSweep{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
-  @keyframes ctGlow{0%,100%{opacity:0}50%{opacity:1}}
-  @keyframes ctScatter{0%{opacity:0;transform:translate(-50%,150%) scale(.3)}30%{opacity:1}100%{opacity:0;transform:translate(-50%,-185%) rotate(75deg)}}
 }
 .ctTimes{font-size:.9em;color:#c2dcd1}
 .ctRow time{text-align:right}

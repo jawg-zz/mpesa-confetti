@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { CelebrationSample, celebrationNames, celebrationStyles, type CelebrationChoice } from './counterCelebrations';
 
 export interface ScreenSettings {
   brand: string;
   promo: string;
   privacy: 'shared' | 'private' | 'staff';
-  style: 'pulse' | 'sparkle';
+  style: CelebrationChoice;
   intensity: 'still' | 'gentle' | 'lively';
 }
 
@@ -17,7 +18,7 @@ export interface ScreenPolicy {
 
 const defaults: ScreenSettings = {
   brand: 'confetti', promo: 'Thank you for shopping with us', privacy: 'shared',
-  style: 'pulse', intensity: 'lively',
+  style: 'rotate', intensity: 'lively',
 };
 
 function plain(value: unknown, limit: number, fallback: string) {
@@ -30,7 +31,7 @@ function normalize(input: Partial<ScreenSettings>): ScreenSettings {
     brand: plain(input.brand, 32, defaults.brand) || defaults.brand,
     promo: plain(input.promo, 92, defaults.promo),
     privacy: input.privacy === 'private' || input.privacy === 'staff' ? input.privacy : 'shared',
-    style: input.style === 'sparkle' ? 'sparkle' : 'pulse',
+    style: input.style && celebrationStyles.some(style => style === input.style) ? input.style : defaults.style,
     intensity: input.intensity === 'still' || input.intensity === 'gentle' ? input.intensity : 'lively',
   };
 }
@@ -129,8 +130,9 @@ export function ScreenControls({ settings, save, voice, available, onOpenChange 
           <option value="staff">Staff · show payer and short reference</option>
         </select></label>
         <label>Celebration<select aria-label="Celebration" value={draft.style} onChange={e => setDraft({ ...draft, style: e.target.value as ScreenSettings['style'] })}>
-          <option value="pulse">Golden Pulse</option><option value="sparkle">Star shower</option>
+          {(['rotate', ...celebrationStyles] as const).map(style => <option key={style} value={style}>{celebrationNames[style]}</option>)}
         </select></label>
+        <CelebrationSample choice={draft.style}/>
         <label>Motion<select aria-label="Motion" value={draft.intensity} onChange={e => setDraft({ ...draft, intensity: e.target.value as ScreenSettings['intensity'] })}>
           <option value="lively">Lively</option><option value="gentle">Gentle</option><option value="still">Still</option>
         </select></label>

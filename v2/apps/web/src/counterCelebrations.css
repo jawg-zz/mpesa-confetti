@@ -1,0 +1,160 @@
+/* The scene is an inert, clipped viewport layer. The receipt, history and
+   controls remain in the normal layout above it. */
+.ctCelebration{
+  position:absolute;inset:0 0 auto;height:100%;max-height:100dvh;z-index:0;
+  overflow:hidden;pointer-events:none;isolation:isolate;container-type:size;
+}
+.ctCelebration::before{content:"";position:absolute;inset:0}
+.ctArt{
+  position:absolute;left:var(--x);top:var(--y);
+  width:min(calc(var(--size) * 1px),28cqw);
+  transform:translate(-50%,-50%) rotate(var(--tilt,0deg));
+  overflow:visible;
+}
+.ctCounterContent{position:relative;z-index:1}
+.counter[data-effect-active] aside{background:#011b18df}
+.counter[data-effect-active] .ctMessage{
+  position:relative;isolation:isolate;text-shadow:0 2px 8px #001713,0 0 20px #001713;
+}
+.counter[data-effect-active] .ctMessage::before{
+  content:"";position:absolute;z-index:-1;pointer-events:none;
+  inset-block:-1.15em;left:50%;width:min(calc(100% + 5em),calc(100cqw + 8vw));transform:translateX(-50%);
+  background:#031e1ce8;
+  mask-image:linear-gradient(90deg,transparent,#000 13%,#000 87%,transparent),
+             linear-gradient(180deg,transparent,#000 20%,#000 80%,transparent);
+  mask-composite:intersect;
+}
+.counter[data-effect-active] .ctHealth{isolation:isolate;text-shadow:0 1px 5px #001713}
+.counter[data-effect-active] .ctHealth::before{
+  content:"";position:absolute;z-index:-1;pointer-events:none;inset:0 -4vw -.9em;
+  background:linear-gradient(180deg,#042621f5,#042621ed 56%,#042621d9 71%,#04262100);
+}
+
+/* Golden Pulse: concentric metallic rings and a soft, single light sweep. */
+[data-celebration=pulse]::before{background:radial-gradient(ellipse at 46% 44%,#f9bd483e,transparent 67%)}
+.ctPulseRings{
+  position:absolute;left:46%;top:47%;width:min(77cqw,95cqh);aspect-ratio:1;
+  border:1px solid #ffdb7970;border-radius:50%;transform:translate(-50%,-50%);
+  box-shadow:0 0 45px #ffda7744,inset 0 0 42px #ffce6b24;
+}
+.ctPulseRings i{position:absolute;inset:8%;border:1px solid #fff1a560;border-radius:50%}
+.ctPulseRings i:nth-child(2){inset:16%;border-style:dashed;opacity:.8}
+.ctPulseRings i:nth-child(3){inset:26%;border-color:#ffe8a23d}
+
+/* Sparkle: angular mint-and-gold stars, never payment text. */
+[data-celebration=sparkle]::before{background:radial-gradient(ellipse at 75% 18%,#69deba33,transparent 55%),radial-gradient(ellipse at 6% 59%,#d5a44731,transparent 49%)}
+.ctSparkle{opacity:.71;filter:drop-shadow(0 0 9px #ffe5a762)}
+
+/* Coins settle into two distinct piles along the bottom of the viewport. */
+[data-celebration=coins]::before{background:radial-gradient(ellipse at 55% 100%,#bb781e54,transparent 63%)}
+.ctCoinFloor{position:absolute;inset:auto 0 0;height:16%;background:linear-gradient(0deg,#bc7b253b,transparent 79%)}
+.ctCoinFloor::after{content:"";position:absolute;inset:49% 0 auto;border-top:1px solid #ffd86858;box-shadow:0 8px 24px 4px #ffbb3a29}
+.ctCoin{width:min(calc(var(--size) * 1px),14cqw);opacity:.87;filter:drop-shadow(1px 4px 3px #2515008a)}
+
+[data-celebration=balloons]::before{background:radial-gradient(ellipse at 0 43%,#a06bc447,transparent 42%),radial-gradient(ellipse at 100% 53%,#6b83ce52,transparent 43%)}
+.ctBalloon{width:min(calc(var(--size) * 1px),20cqw);opacity:.83;filter:drop-shadow(0 6px 9px #16123a5c)}
+
+[data-celebration=fireworks]::before{background:radial-gradient(ellipse at 88% 12%,#3f1d5c68,transparent 55%),radial-gradient(ellipse at 0 25%,#22295a8f,transparent 56%)}
+.ctFirework{width:min(calc(var(--size) * 1px),42cqw);aspect-ratio:1}
+.ctBloom{display:block;width:100%;overflow:visible;opacity:.76;filter:drop-shadow(0 0 7px currentColor)}
+.ctRocket{position:absolute;left:50%;top:50%;width:32%;height:90%;transform:translateX(-50%);opacity:.45;overflow:visible}
+
+/* Trophy is foreground artwork in the existing confirmation seal, with a
+   full-height stage wash underneath it rather than over the receipt. */
+[data-celebration=trophy]::before{background:radial-gradient(ellipse at 35% 39%,#a9742852,transparent 64%)}
+.ctSpotlight{position:absolute;inset:0;background:conic-gradient(from 146deg at 35% 0,transparent 0deg,#ffd67830 10deg,#ffe8a813 52deg,transparent 69deg)}
+.ctSpotlight i{position:absolute;top:6%;left:35%;height:90%;width:37%;transform-origin:top left;background:linear-gradient(125deg,#ffe28d42,transparent 73%);clip-path:polygon(0 0,100% 95%,40% 100%)}
+.ctSpotlight i:first-child{transform:scaleX(-1) rotate(8deg)}
+.ctSpotlight i:nth-child(3){transform:rotate(22deg);opacity:.49}
+.ctTrophyArt{display:block;width:100%;filter:drop-shadow(0 0 23px #f9c44d58)}
+.ctTrophySeal{width:min(58cqw,39vh)}
+@media(max-width:920px){
+  .ctTrophySeal{width:min(65cqw,32vh)}
+  .ctSpotlight{transform:translateX(15%)}
+}
+@media(max-width:650px){
+  .counter>.ctCelebration[data-celebration=coins]{max-height:min(84dvh,45rem)}
+}
+
+/* These thumbnails reuse the art in its static state, without mounting a receipt. */
+.ctSceneSample{margin:0;min-width:0;display:grid;gap:6px}
+.ctSceneSample figcaption{font-size:13px;color:#c2dcd1}
+.ctSampleStrip{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:4px}
+.ctSampleTile{position:relative;isolation:isolate;display:grid;place-items:center;height:94px;border:1px solid #ffffff36;border-radius:9px;overflow:hidden;background:#062a27}
+.ctSampleTile .ctTrophyArt{position:relative;width:auto;max-width:100%;height:90%}
+.ctSampleTile .ctArt{width:min(calc(var(--size) * .29px),29cqw)}
+.ctSampleTile .ctFirework{width:min(calc(var(--size) * .23px),44cqw)}
+.ctSampleTile .ctPulseRings{width:min(89cqw,123cqh);border-color:#ffdb79b0}
+.ctSampleTile .ctCoin{top:calc(var(--y) - 8%)}
+.ctSampleTile .ctBalloon{width:min(calc(var(--size) * .27px),26cqw)}
+.ctSampleTile .ctSpotlight{transform:translateX(15%)}
+.ctSceneSample[data-celebration-sample=rotate] .ctSampleTile{height:60px}
+.ctSampleTile .ctCoin:nth-of-type(1){left:43%;top:42%;width:min(52px,74cqw);z-index:1}
+.ctSampleTile .ctCoin:nth-of-type(2){left:58%;top:64%;width:min(43px,65cqw)}
+.ctSampleTile .ctBalloon:nth-of-type(1){left:39%;top:58%;width:min(41px,59cqw);z-index:1}
+.ctSampleTile .ctBalloon:nth-of-type(2){left:60%;top:44%;width:min(39px,57cqw)}
+.ctSampleTile .ctFirework:nth-of-type(1){left:43%;top:53%;width:min(86px,95cqw)}
+.ctSampleTile .ctFirework:nth-of-type(2){left:61%;top:37%;width:min(66px,75cqw)}
+.ctSampleTile .ctSparkle:nth-of-type(1){left:43%;top:53%;width:min(63px,93cqw)}
+.ctSampleTile .ctSparkle:nth-of-type(2){left:62%;top:36%;width:min(38px,70cqw)}
+
+@media(prefers-reduced-motion:no-preference){
+  .counter[data-motion=gentle]>.ctCelebration{animation:ctSceneEnter .8s ease-out both}
+  .counter[data-motion=lively]>.ctCelebration[data-celebration=pulse]::after{
+    content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 30%,#ffda8c50,transparent 70%);
+    animation:ctSceneSweep 1.65s ease-in-out both;
+  }
+  .counter[data-motion=lively]>.ctCelebration .ctPulseRings{animation:ctScenePulse 2.2s cubic-bezier(.16,.75,.36,1) both}
+  .counter[data-motion=lively]>.ctCelebration .ctSparkle{animation:ctSceneSparkle 1.45s cubic-bezier(.15,.6,.33,1) both;animation-delay:calc(var(--i) * 48ms)}
+  .counter[data-motion=lively]>.ctCelebration .ctCoin{animation:ctSceneCoin 2s linear both;animation-delay:var(--delay)}
+  .counter[data-motion=lively]>.ctCelebration .ctBalloon{animation:ctSceneBalloon 3.45s cubic-bezier(.2,.52,.22,1) both;animation-delay:var(--delay)}
+  .counter[data-motion=lively]>.ctCelebration .ctRocket{animation:ctSceneRocket .76s ease-out both;animation-delay:var(--delay)}
+  .counter[data-motion=lively]>.ctCelebration .ctRocket path:first-child{stroke-dasharray:100;animation:ctSceneTrail .65s ease-out both;animation-delay:var(--delay)}
+  .counter[data-motion=lively]>.ctCelebration .ctBloom{animation:ctSceneBloom 1.6s cubic-bezier(.12,.69,.39,1) both;animation-delay:calc(var(--delay) + .51s)}
+  .counter[data-motion=lively]>.ctCelebration .ctSpotlight{animation:ctSceneLight 1.65s ease-out both}
+  .counter[data-motion=lively] .ctTrophySeal .ctTrophyArt{animation:ctSceneTrophy .9s cubic-bezier(.15,.78,.25,1.16) both}
+}
+@keyframes ctSceneEnter{from{opacity:0}to{opacity:1}}
+@keyframes ctSceneSweep{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+@keyframes ctScenePulse{
+  from{transform:translate(-50%,-50%) scale(.38);opacity:0}
+  39%{opacity:1}
+  to{transform:translate(-50%,-50%) scale(1);opacity:.82}
+}
+@keyframes ctSceneSparkle{
+  from{transform:translate(-50%,40%) scale(.1) rotate(-45deg);opacity:0}
+  50%{transform:translate(-50%,-62%) scale(1.26) rotate(13deg);opacity:1}
+  to{transform:translate(-50%,-50%) scale(1);opacity:.71}
+}
+@keyframes ctSceneCoin{
+  0%{transform:translate(calc(-50% + var(--drift)),calc(-50% - var(--fall))) rotate(-135deg) scaleX(.4);opacity:0}
+  12%{opacity:1}
+  36%{transform:translate(calc(-50% + var(--drift) * .55),calc(-50% - var(--fall) * .72)) rotate(62deg) scaleX(1)}
+  57%{transform:translate(calc(-50% + var(--drift) * .21),calc(-50% - var(--fall) * .3)) rotate(181deg) scaleX(.43)}
+  71%{transform:translate(-50%,-50%) rotate(274deg) scale(1,.81)}
+  81%{transform:translate(-50%,calc(-50% - 9cqh)) rotate(322deg) scaleX(.75)}
+  90%{transform:translate(-50%,-50%) rotate(345deg) scale(1,.9)}
+  95%{transform:translate(-50%,calc(-50% - 1.6cqh)) rotate(calc(360deg + var(--tilt))) }
+  100%{transform:translate(-50%,-50%) rotate(calc(360deg + var(--tilt)));opacity:.87}
+}
+@keyframes ctSceneBalloon{
+  0%{transform:translate(calc(-50% + var(--drift)),95cqh) rotate(calc(var(--tilt) - 16deg));opacity:0}
+  25%{opacity:1}
+  63%{transform:translate(calc(-50% - var(--drift) * .21),calc(-50% + 8cqh)) rotate(calc(var(--tilt) + 12deg))}
+  86%{transform:translate(calc(-50% + var(--drift) * .12),calc(-50% - 1.5cqh)) rotate(calc(var(--tilt) - 5deg))}
+  100%{transform:translate(-50%,-50%) rotate(var(--tilt));opacity:.83}
+}
+@keyframes ctSceneRocket{
+  from{transform:translate(-70%,105%) scaleY(.45);opacity:0}
+  45%{opacity:.95}
+  to{transform:translate(-50%,0);opacity:.45}
+}
+@keyframes ctSceneTrail{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}
+@keyframes ctSceneBloom{
+  0%{opacity:0;transform:scale(.08) rotate(-13deg)}
+  37%{opacity:1;transform:scale(.96) rotate(-2deg)}
+  72%{transform:scale(1.035)}
+  100%{opacity:.76;transform:scale(1)}
+}
+@keyframes ctSceneLight{from{opacity:.1}45%{opacity:1}to{opacity:.87}}
+@keyframes ctSceneTrophy{from{opacity:.1;transform:translateY(8%) scale(.69)}to{opacity:1;transform:translateY(0) scale(1)}}

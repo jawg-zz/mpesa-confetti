@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ScreenControls, useAnnouncement, useScreenSettings, type ScreenPolicy } from './counterSettings';
+import { CelebrationScene, TrophyArtwork, celebrationStyles, type CelebrationStyle } from './counterCelebrations';
 import { usePaymentStream } from './paymentStream';
 import type { PaymentSummary } from '@confetti/contracts';
 
@@ -324,6 +325,7 @@ export function Counter({ realPayments = false, policy = defaultScreen, display 
 
 function CounterScreen({ realPayments, policy, display }: { realPayments: boolean; policy: ScreenPolicy; display?: RegisteredDisplay }) {
   const [queue, enqueue] = useState<PaymentSummary[]>([]);
+  const [shown, setShown] = useState<{ id?: string; next: number; style: CelebrationStyle }>({ next: 0, style: 'pulse' });
   const [preview, previewing] = useState(false);
   const [visible, setVisible] = useState(!document.hidden);
   const [editing, setEditing] = useState(false);
@@ -347,6 +349,14 @@ function CounterScreen({ realPayments, policy, display }: { realPayments: boolea
   const current = preview && !realPayments ? sample : head;
   const stale = !!updated && now - updated.getTime() >= 15000;
   const presenting = visible && !editing && !locked;
+  // Tie rotation to the first presentation of each queued confirmation, not
+  // renders, settings changes, sandbox previews, or incoming batches.
+  const rotating = settings.style === 'rotate';
+  const nextStyle = settings.style === 'rotate' ? celebrationStyles[shown.next] : settings.style;
+  if (presenting && head && shown.id !== head.id) {
+    setShown({ id: head.id, style: nextStyle, next: rotating ? (shown.next + 1) % celebrationStyles.length : shown.next });
+  }
+  const activeStyle = current === sample ? nextStyle : current && shown.id === current.id ? shown.style : undefined;
   const speech = useAnnouncement(presenting ? head?.id : undefined, voice, realPayments);
   useEffect(() => {
     function tick() { setNow(Date.now()); setVisible(!document.hidden); }
@@ -374,14 +384,14 @@ function CounterScreen({ realPayments, policy, display }: { realPayments: boolea
     .sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0,4), [rows, inScope]);
   const fullscreen = useFullscreen();
   if (locked) return display ? null : <AccessGate/>;
-  return <div className="counter" data-motion={settings.intensity} data-effect={settings.style}>
-    {current && <div key={current.id} className="ctPulse" aria-hidden="true"/>}
+  return <div className="counter" data-motion={settings.intensity} data-effect={activeStyle ?? settings.style} data-effect-active={activeStyle ? 'true' : undefined}>
+    {activeStyle && <CelebrationScene key={current?.id} style={activeStyle}/>}
     <div className="ctBar">
       <div className="ctLogo"><span aria-hidden="true">✳ </span><bdi>{settings.brand}</bdi></div>
       <strong>{realPayments ? 'Live payments' : 'Sandbox · Simulated only · No real money'}</strong>
       <nav>{!policy.locked && <><a href="/">Dashboard</a><ScreenControls {...controls} available={speech.available} onOpenChange={setEditing}/></>}{fullscreen}{display && <button onClick={display.signOut}>Sign out</button>}</nav>
     </div>
-    <div className="ctHealth">
+    <div className="ctHealth ctCounterContent">
       <div role="status" className="ctConnection" data-healthy={stream === 'Online' && !error && updated && !stale}>
         <span>Stream · {stream}</span>
         <span>{stale ? 'Stale data' : error ? 'Sync failed' : updated ? stream === 'Online' ? 'Synced' : 'Polling' : 'Loading payments…'}
@@ -391,12 +401,10 @@ function CounterScreen({ realPayments, policy, display }: { realPayments: boolea
       <span>{staff ? 'Staff · payer visible' : privateMode ? 'Private' : 'Shared'}{voice && (speech.available && !speech.failed ? ' · Voice on' : ' · Voice unavailable')}</span>
       {controls.temporary && <span role="status">Settings not saved on device</span>}
     </div>
-    <div className="ctBody">
+    <div className="ctBody ctCounterContent">
       <div className="ctStage">
-        <div className="ctSeal" key={current?.id}>
-          <Orbit paid={!!current}/>
-          {current && <div className="ctBurst" aria-hidden="true">{Array.from({ length: 16 }, (_, i) =>
-            <span key={i} style={{ transform: `rotate(${i * 22.5}deg)` }}><i>{settings.style === 'sparkle' ? '✦' : '•'}</i></span>)}</div>}
+        <div className={activeStyle === 'trophy' ? 'ctSeal ctTrophySeal' : 'ctSeal'} key={current?.id}>
+          {activeStyle === 'trophy' ? <TrophyArtwork/> : <Orbit paid={!!current}/>}
         </div>
         <div aria-live="polite" aria-atomic="true" className="ctMessage">
           <div key={current?.id}>
