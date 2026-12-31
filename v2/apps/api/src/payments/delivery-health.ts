@@ -20,7 +20,7 @@ const groups = `WITH events AS (
     bool_or(processing_result='error') IS TRUE AS failed,
     bool_or(processed_at IS NULL AND locked_at < now()-interval '1 minute') IS TRUE AS stalled,
     bool_or(succeeded AND processing_result LIKE 'ignored:%') IS TRUE AS ignored,
-    bool_or(processing_result IN ('ignored:settlement-conflict','ignored:invoice-conflict','ignored:method-conflict','ignored:status-conflict')) IS TRUE AS conflict
+    bool_or(processing_result IN ('ignored:settlement-conflict','ignored:invoice-conflict','ignored:method-conflict','ignored:status-conflict','ignored:voided-success')) IS TRUE AS conflict
   FROM events GROUP BY ref, CASE WHEN ref IS NULL THEN id END
 ), relevant_payments AS (
   SELECT provider_reference,first_confirmed_at,settled_at,confirmation_source FROM confetti_v2.payments
@@ -72,7 +72,7 @@ const issues = `${groups}, problems AS (
 
 const reasons = new Set(['conflict','failed','stalled','reconciliation-only','ignored-success','ambiguous-transactions',
   'invoice-conflict','status-conflict','invalid-currency','invalid-amount','settlement-conflict','partial-payment',
-  'method-conflict','missing-method','invalid-transaction']);
+  'method-conflict','missing-method','invalid-transaction','overpayment','zero-paid','voided-success']);
 
 export async function deliveryExceptions(store: DeliveryStore) {
   const rows = store.pool ? (await store.pool.query(issues)).rows : [];

@@ -60,6 +60,9 @@ export function checkSettlement(invoice: LagoInvoice | undefined, existing: Paym
     || (payment?.lago_payable_id != null && (typeof payment.lago_payable_id !== 'string' || payment.lago_payable_id.trim() !== reference))
     || (payable && invoiceReference(payable) && invoiceReference(payable) !== reference)
     || (ids != null && (!Array.isArray(ids) || ids.length !== 1 || ids[0] !== reference))) return { reason: 'invoice-conflict' };
+  if (normalized(invoice?.status) === 'voided' && successful(invoice?.payment_status)) {
+    return { reason: 'voided-success' };
+  }
   if ((invoice?.payment_status !== undefined && !successful(invoice.payment_status))
     || (invoice?.status !== undefined && normalized(invoice.status) !== 'finalized' && !successful(invoice.status))
     || (payable?.payment_status !== undefined && !successful(payable.payment_status))
@@ -69,6 +72,18 @@ export function checkSettlement(invoice: LagoInvoice | undefined, existing: Paym
   if (!currencies.length || currencies.some(c => normalized(c) !== 'kes')) return { reason: 'invalid-currency' };
   if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount < 100 || amount > 100_000_000) return { reason: 'invalid-amount' };
   if (existing && (existing.isSimulated || existing.amountMinor !== amount)) return { reason: 'settlement-conflict' };
+  // A successful-looking invoice is still not a confirmed settlement unless
+  // the invoice totals prove a full payment. Keep these reporting reasons
+  // distinct; none of them authorizes a balance change.
+  const total = invoice?.total_amount_cents;
+  const paid = invoice?.total_paid_amount_cents;
+  if (normalized(invoice?.status) === 'finalized' && successful(invoice?.payment_status)
+    && typeof total === 'number' && Number.isSafeInteger(total) && total > 0
+    && typeof paid === 'number' && Number.isSafeInteger(paid)) {
+    if (paid === 0) return { reason: 'zero-paid' };
+    if (paid > total) return { reason: 'overpayment' };
+    if (paid > 0 && paid < total) return { reason: 'partial-payment' };
+  }
   if ((!existing && invoice?.total_amount_cents === undefined) || [invoice?.total_amount_cents, invoice?.total_paid_amount_cents,
     payment?.amount_cents, payable?.total_amount_cents, payable?.total_paid_amount_cents].some(v => v !== undefined && v !== amount)
     || (invoice?.payment_due_amount_cents !== undefined && invoice.payment_due_amount_cents !== 0)) return { reason: 'partial-payment' };

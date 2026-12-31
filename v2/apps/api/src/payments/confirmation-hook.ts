@@ -73,7 +73,7 @@ export async function quarantineClaimedConflict(tx: PoolClient, inboxId: number 
   const wrongCurrency = [invoice?.currency,invoice?.amount_currency,payment?.currency,payment?.amount_currency]
     .some(value => typeof value === 'string' && value.trim() && value.trim().toUpperCase() !== 'KES');
   const mismatch = 'reason' in checked
-    ? ['partial-payment','method-conflict','settlement-conflict'].includes(checked.reason)
+    ? ['partial-payment','overpayment','zero-paid','voided-success','method-conflict','settlement-conflict'].includes(checked.reason)
       || (checked.reason === 'invalid-currency' && wrongCurrency)
     : !!checked.transaction && (p.provider_transaction != null ? checked.transaction !== p.provider_transaction
       : !!(await tx.query('SELECT 1 FROM confetti_v2.payments WHERE provider_transaction=$1 AND id<>$2', [checked.transaction,p.id])).rowCount);
